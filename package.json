@@ -1,0 +1,18 @@
+{
+  "name": "karan-ishu-our-little-world",
+  "version": "1.0.0",
+  "description": "Karan & Ishu: Our Little World - a tiny cozy 3D multiplayer world for two",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/multiplayer.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "three": "^0.187.0",
+    "ws": "^8.23.1"
+  }
+}
