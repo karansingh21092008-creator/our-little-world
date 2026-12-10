@@ -1,5 +1,5 @@
 // Karan & Ishu: Our Little World - multiplayer server.
-// One tiny Node process: serves the game files and runs private two-player rooms over WebSocket.
+// One tiny Node process: serves the game files and runs private rooms (up to 4 players) over WebSocket.
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -15,14 +15,16 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
 const PUBLIC_DIR = __dirname;
 // Only the game files are public (never server.js, data or package files).
-const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js']);
+const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js', 'voice.js', 'story.js']);
 const VENDOR_DIR = path.join(__dirname, 'node_modules', 'three', 'build');
 
 const ROOM_TTL_MS = 30 * 24 * 3600 * 1000;
-const FRESH_MS = 6000; // a player position older than this does not count for "both players nearby"
+const FRESH_MS = 6000; // a player position older than this does not count for "players nearby"
+const KID_MS = Number(process.env.KIDNAP_MS) || S.KIDNAP_MS;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const EMOTE_SET = new Set(S.EMOTES);
 const ANIM_SET = new Set(S.ANIMS);
+const MAX_VOICE_FRAME = 2600;
 
 // ---------------------------------------------------------------- static files
 const MIME = {
@@ -66,23 +68,35 @@ function newPlayer(p) {
   return { token: p.token, state: p.state || null, ws: null, lastSeen: p.lastSeen || 0 };
 }
 
+function emptyPlayers() {
+  const o = {};
+  for (const w of S.WHOS) o[w] = null;
+  return o;
+}
+
 function loadRooms() {
   try {
     const data = JSON.parse(fs.readFileSync(ROOMS_FILE, 'utf8'));
     for (const r of data.rooms || []) {
       if (Date.now() - (r.lastActive || 0) > ROOM_TTL_MS) continue;
-      rooms.set(r.code, {
+      const players = emptyPlayers();
+      for (const w of S.WHOS) if (r.players?.[w]) players[w] = newPlayer(r.players[w]);
+      const room = {
         code: r.code,
         createdAt: r.createdAt,
         lastActive: r.lastActive || Date.now(),
         clock: r.clock,
-        world: { collected: r.world?.collected || {}, done: r.world?.done || {}, hearts: r.world?.hearts || 0 },
-        players: {
-          karan: r.players?.karan ? newPlayer(r.players.karan) : null,
-          ishu: r.players?.ishu ? newPlayer(r.players.ishu) : null,
+        world: {
+          collected: r.world?.collected || {},
+          done: r.world?.done || {},
+          hearts: r.world?.hearts || 0,
+          story: r.world?.story || S.newStory(),
         },
+        players,
         lastCheck: 0,
-      });
+      };
+      rooms.set(r.code, room);
+      if (room.world.story.stage === 'kidnap') scheduleCaptive(room);
     }
     console.log(`Loaded ${rooms.size} room(s) from disk`);
   } catch { /* first run */ }
@@ -114,7 +128,7 @@ function saveRooms() {
 }
 
 const isConnected = (p) => !!(p && p.ws && p.ws.readyState === 1);
-const publicWorld = (room) => ({ collected: room.world.collected, done: room.world.done, hearts: room.world.hearts });
+const publicWorld = (room) => ({ collected: room.world.collected, done: room.world.done, hearts: room.world.hearts, story: room.world.story });
 const currentHour = (room) => S.hourAt(Date.now(), room.clock);
 
 function send(ws, obj) {
@@ -136,6 +150,61 @@ function newCode() {
   }
 }
 
+// ---------------------------------------------------------------- story
+function stateAt(x, z, ry = 0, a = 'idle') {
+  return { x, y: S.groundAt(x, z), z, ry, a, at: Date.now() };
+}
+
+// Moves a player (online or offline) somewhere; online players are told to teleport.
+function placePlayer(room, who, x, z, ry) {
+  const p = room.players[who];
+  if (!p) return;
+  p.state = stateAt(x, z, ry);
+  if (isConnected(p)) {
+    send(p.ws, { t: 'teleport', x, y: p.state.y, z, ry });
+    toRoom(room, { t: 'state', who, ...p.state }, who);
+  }
+}
+
+function placeCaptive(room, who) {
+  const c = S.cellSpawnFor(who);
+  placePlayer(room, who, c.x, c.z, Math.PI);
+}
+
+function startKidnap(room) {
+  room.world.story = { stage: 'kidnap', at: Date.now() };
+  toRoom(room, { t: 'story', story: room.world.story, serverNow: Date.now() });
+  scheduleCaptive(room);
+  markDirty();
+}
+
+function scheduleCaptive(room) {
+  clearTimeout(room.storyTimer);
+  const wait = Math.max(250, room.world.story.at + KID_MS + 500 - Date.now());
+  room.storyTimer = setTimeout(() => toCaptive(room), wait);
+}
+
+function toCaptive(room) {
+  room.world.story = { stage: 'captive', at: Date.now() };
+  for (const w of S.GIRLS) placeCaptive(room, w);
+  toRoom(room, { t: 'story', story: room.world.story, serverNow: Date.now() });
+  markDirty();
+}
+
+function resetStory(room) {
+  clearTimeout(room.storyTimer);
+  room.world.story = S.newStory();
+  for (const it of S.ITEMS) if (it.mission === 'moon') delete room.world.collected[it.id];
+  for (const w of S.GIRLS) {
+    const p = room.players[w];
+    if (p && p.state && S.inDen(p.state.x, p.state.z)) { const h = S.spawnFor(w); placePlayer(room, w, h.x, h.z, Math.PI); }
+  }
+  toRoom(room, { t: 'world', world: publicWorld(room) });
+  toRoom(room, { t: 'story', story: room.world.story, serverNow: Date.now(), reset: true });
+  markDirty();
+}
+
+// ---------------------------------------------------------------- joining
 function attach(ws, room, who, token) {
   const old = room.players[who];
   if (old && old.ws && old.ws !== ws) {
@@ -148,9 +217,22 @@ function attach(ws, room, who, token) {
   ws.ctx = { room, who };
   room.lastActive = Date.now();
 
-  const other = who === 'karan' ? 'ishu' : 'karan';
-  const op = room.players[other];
+  // A captive girl always comes back inside the cell, never outside it.
+  if (room.world.story.stage === 'captive' && S.isGirl(who)) {
+    const st = room.players[who].state;
+    if (!st || !S.inDen(st.x, st.z)) {
+      const c = S.cellSpawnFor(who);
+      room.players[who].state = stateAt(c.x, c.z, Math.PI);
+    }
+  }
+
   const mine = room.players[who].state;
+  const peers = {};
+  for (const w of S.WHOS) {
+    if (w === who) continue;
+    const p = room.players[w];
+    peers[w] = { connected: isConnected(p), state: p ? p.state : null };
+  }
   send(ws, {
     t: 'joined',
     code: room.code,
@@ -160,7 +242,7 @@ function attach(ws, room, who, token) {
     clock: room.clock,
     world: publicWorld(room),
     spawn: mine ? { x: mine.x, y: mine.y, z: mine.z, ry: mine.ry } : null,
-    peer: { who: other, connected: isConnected(op), state: op ? op.state : null },
+    peers,
   });
   toRoom(room, { t: 'peer', who, connected: true, state: mine }, who);
   markDirty();
@@ -172,15 +254,15 @@ function authError(ws, msg) {
 
 function handleAuth(ws, m) {
   if (m.t === 'create') {
-    if (!S.WHOS.includes(m.who)) return authError(ws, 'Choose Karan or Ishu first.');
+    if (!S.WHOS.includes(m.who)) return authError(ws, 'Choose who you are first.');
     const code = newCode();
     const room = {
       code,
       createdAt: Date.now(),
       lastActive: Date.now(),
       clock: { startMs: Date.now(), startHour: process.env.START_HOUR !== undefined ? Number(process.env.START_HOUR) : 9 },
-      world: { collected: {}, done: {}, hearts: 0 },
-      players: { karan: null, ishu: null },
+      world: { collected: {}, done: {}, hearts: 0, story: S.newStory() },
+      players: emptyPlayers(),
       lastCheck: 0,
     };
     rooms.set(code, room);
@@ -191,7 +273,7 @@ function handleAuth(ws, m) {
   const room = rooms.get(code);
   if (m.t === 'join') {
     if (!room) return authError(ws, 'Room not found. Please check the code.');
-    if (!S.WHOS.includes(m.who)) return authError(ws, 'Choose Karan or Ishu first.');
+    if (!S.WHOS.includes(m.who)) return authError(ws, 'Choose who you are first.');
     if (isConnected(room.players[m.who])) return authError(ws, `${S.NAMES[m.who]} is already online in this room.`);
     attach(ws, room, m.who);
     return;
@@ -207,15 +289,18 @@ function handleAuth(ws, m) {
 }
 
 // ---------------------------------------------------------------- missions
-function bothNear(room, pt, radius) {
+// Counts connected players whose latest position is within `radius` of a point.
+function playersNear(room, pt, radius) {
   const now = Date.now();
+  let n = 0;
   for (const w of S.WHOS) {
     const p = room.players[w];
-    if (!isConnected(p) || !p.state || now - p.state.at > FRESH_MS) return false;
-    if (Math.hypot(p.state.x - pt.x, p.state.z - pt.z) > radius) return false;
+    if (!isConnected(p) || !p.state || now - p.state.at > FRESH_MS) continue;
+    if (Math.hypot(p.state.x - pt.x, p.state.z - pt.z) <= radius) n++;
   }
-  return true;
+  return n;
 }
+const twoNear = (room, pt, radius) => playersNear(room, pt, radius) >= 2;
 
 function completeMission(room, key) {
   const def = S.MISSIONS[key];
@@ -229,8 +314,8 @@ function completeMission(room, key) {
 function checkMissions(room) {
   const w = room.world;
   const prog = S.progressOf(w);
-  if (!w.done.kitten && prog.kitten.found && bothNear(room, S.HOME, 15)) completeMission(room, 'kitten');
-  if (!w.done.picnic && prog.picnic.have === prog.picnic.total && bothNear(room, S.PICNIC, 12)) completeMission(room, 'picnic');
+  if (!w.done.kitten && prog.kitten.found && twoNear(room, S.HOME, 15)) completeMission(room, 'kitten');
+  if (!w.done.picnic && prog.picnic.have === prog.picnic.total && twoNear(room, S.PICNIC, 12)) completeMission(room, 'picnic');
   if (!w.done.stars && prog.stars.have === prog.stars.total) completeMission(room, 'stars');
 }
 
@@ -248,13 +333,16 @@ function tryCollect(room, who, id) {
   const p = room.players[who];
   if (!p || !p.state) return;
   if (Math.hypot(p.state.x - item.x, p.state.z - item.z) > S.COLLECT_RADIUS + 5) return;
-  if (item.kind === 'star' && !S.isNight(currentHour(room))) return;
+  if (S.itemNeedsNight(item) && !S.isNight(currentHour(room))) return;
+  if (!S.canCollect(item, who)) return;
+  if (item.kind === 'moonflower' && room.world.story.stage !== 'flowers') return;
   room.world.collected[id] = who;
   if (item.kind !== 'kitten') room.world.hearts += 1;
   toRoom(room, { t: 'collected', id, who });
   toRoom(room, { t: 'world', world: publicWorld(room) });
   markDirty();
   checkMissions(room);
+  if (item.mission === 'moon' && S.progressOf(room.world).moon.have === S.progressOf(room.world).moon.total) startKidnap(room);
 }
 
 // ---------------------------------------------------------------- game messages
@@ -268,7 +356,7 @@ function handleGame(ws, m) {
   switch (m.t) {
     case 'state': {
       if (![m.x, m.y, m.z, m.ry].every(finite)) return;
-      if (Math.abs(m.x) > 400 || Math.abs(m.z) > 400 || Math.abs(m.y) > 300) return;
+      if (Math.abs(m.x) > 1400 || Math.abs(m.z) > 1400 || Math.abs(m.y) > 300) return;
       p.state = { x: m.x, y: m.y, z: m.z, ry: m.ry, a: ANIM_SET.has(m.a) ? m.a : 'idle', at: Date.now() };
       p.lastSeen = Date.now();
       room.lastActive = p.lastSeen;
@@ -291,11 +379,34 @@ function handleGame(ws, m) {
     case 'collect':
       tryCollect(room, who, String(m.id));
       break;
+    case 'settime': {
+      if (!finite(m.hour) || m.hour < 0 || m.hour >= 24) return;
+      room.clock = { startMs: Date.now(), startHour: m.hour };
+      toRoom(room, { t: 'clock', clock: room.clock, serverNow: Date.now(), by: who });
+      markDirty();
+      break;
+    }
+    case 'story_reset':
+      resetStory(room);
+      break;
     case 'ping':
       send(ws, { t: 'pong' });
       break;
     default:
       break;
+  }
+}
+
+// Voice: tiny audio frames are relayed as-is to the other players of the room, prefixed with the speaker's number.
+function relayVoice(ws, raw) {
+  const { room, who } = ws.ctx;
+  if (raw.length < 8 || raw.length > MAX_VOICE_FRAME) return;
+  const out = Buffer.allocUnsafe(raw.length + 1);
+  out[0] = S.WHOS.indexOf(who);
+  raw.copy(out, 1);
+  for (const w of S.WHOS) {
+    const p = room.players[w];
+    if (p && w !== who && isConnected(p)) p.ws.send(out, { binary: true });
   }
 }
 
@@ -306,7 +417,8 @@ wss.on('connection', (ws) => {
   ws.isAlive = true;
   ws.ctx = null;
   ws.on('pong', () => { ws.isAlive = true; });
-  ws.on('message', (raw) => {
+  ws.on('message', (raw, isBinary) => {
+    if (isBinary) { if (ws.ctx) relayVoice(ws, Buffer.isBuffer(raw) ? raw : Buffer.concat(raw)); return; }
     let m;
     try { m = JSON.parse(raw.toString()); } catch { return; }
     if (!m || typeof m.t !== 'string') return;

@@ -19,9 +19,10 @@
     <div class="pill" id="hearts">❤️ <b id="heartsN">0</b></div>
     <div class="pill" id="clock">☀️ 9:00 AM</div>
     <div class="spacer"></div>
-    <div class="pill" id="peer"><span class="dot"></span><span id="peerText">Waiting…</span></div>
+    <button class="round sm hidden" id="btnPhone" aria-label="Phone">📱<i id="phoneBadge" class="badge hidden">1</i></button>
     <button class="round sm" id="btnMenu" aria-label="Menu">☰</button>
   </div>
+  <div id="peers"></div>
 
   <div id="missions"></div>
   <div id="toasts"></div>
@@ -34,6 +35,7 @@
     <button class="round" id="btnHint" aria-label="Hint">✨</button>
     <button class="round" id="btnSit" aria-label="Sit">🪑</button>
     <button class="round" id="btnPhoto" aria-label="Photo">📷</button>
+    <button class="round" id="btnMic" aria-label="Microphone">🎤</button>
     <button class="round big" id="btnJump" aria-label="Jump">⤒</button>
   </div>
 
@@ -49,7 +51,10 @@
       <p class="tiny">Room code</p>
       <div class="codeBig" id="menuCode">-----</div>
       <button id="btnCopy" class="secondary">Copy invite message</button>
+      <button id="btnHear" class="secondary">🔊 Hearing everyone</button>
+      <button id="btnTime" class="secondary">🌙 Make it night</button>
       <button id="btnQuality" class="secondary">Graphics: High</button>
+      <button id="btnStoryReset" class="secondary">↺ Restart story chapter 1</button>
       <button id="btnLeave" class="danger">Leave this room</button>
       <button id="btnCloseMenu" class="primary">Back to the world</button>
     </div>
@@ -57,6 +62,27 @@
 
   <div id="joyBase" class="hidden"><div id="joyKnob"></div></div>
 </div>
+
+<!-- cutscene: black bars, captions, and the "phone video" picture-in-picture -->
+<div id="cine" class="hidden">
+  <div class="bar top"></div><div class="bar bottom"></div>
+  <div id="cineCap"></div>
+  <button id="cineSkip">Skip ⏭</button>
+</div>
+<div id="pip" class="hidden">
+  <div class="pipHead"><span class="rec">● LIVE</span> Video from <span id="pipFrom">Ishu</span>'s phone</div>
+  <div id="pipView"></div>
+  <div id="pipCap"></div>
+  <button id="pipClose" aria-label="Close video">✕</button>
+</div>
+<div id="phone" class="hidden">
+  <div class="phoneCard">
+    <div class="phoneTop"><b>📱 Messages</b><button id="phoneClose" aria-label="Close">✕</button></div>
+    <div id="phoneBody"></div>
+  </div>
+</div>
+<div id="fade" class="hidden"></div>
+<div id="chapterCard" class="hidden"><div class="cc"><div id="ccTitle"></div><div id="ccText"></div><button id="ccOk" class="primary">OK</button></div></div>
 
 <div id="lobby">
   <div class="card">
@@ -74,9 +100,11 @@
       <div class="who">
         <button class="whoBtn" data-who="karan"><span class="face k">K</span>Karan</button>
         <button class="whoBtn" data-who="ishu"><span class="face i">I</span>Ishu</button>
+        <button class="whoBtn" data-who="hariom"><span class="face h">H</span>Hari Om</button>
+        <button class="whoBtn" data-who="jaylakshmi"><span class="face j">J</span>Jay Lakshmi</button>
       </div>
       <button id="btnCreate" class="primary">✨ Create a private room</button>
-      <div class="or">or join your partner</div>
+      <div class="or">or join your friends</div>
       <div class="row">
         <input id="codeInput" maxlength="6" placeholder="ROOM CODE" autocapitalize="characters" autocomplete="off" spellcheck="false">
         <button id="btnJoin" class="secondary">Join</button>

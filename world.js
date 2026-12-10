@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import {
   WORLD_HALF, WATER_Y, LAKE, ISLAND, HOME, CAFE, PICNIC, GARDEN, CHERRY, LAVENDER, PINK_VALLEY,
-  ITEMS, heightAt, progressOf, isNight,
+  ITEMS, heightAt, progressOf, isNight, DEN, CELL, DEN_MOUNTAIN, groundAt, denHeight, NIGHT_KINDS,
 } from './shared.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -186,6 +186,20 @@ function makeItemModel(kind) {
       g.add(glowSprite(0xffc2a0, 1.8, 0.55));
       break;
     }
+    case 'moonflower': {
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.9, 5), lam(0x2f8f6a));
+      stem.position.y = -0.45; g.add(stem);
+      const petal = new THREE.MeshBasicMaterial({ color: 0xbfe0ff });
+      for (let i = 0; i < 7; i++) {
+        const p = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), petal);
+        const a = (i / 7) * Math.PI * 2;
+        p.position.set(Math.cos(a) * 0.26, 0.04, Math.sin(a) * 0.26); p.scale.set(1, 0.45, 1.5); p.rotation.y = -a; g.add(p);
+      }
+      g.add(new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), new THREE.MeshBasicMaterial({ color: 0xfff3a8 })));
+      g.add(glowSprite(0x8fb6ff, 4.2, 0.95));
+      g.add(glowSprite(0xffffff, 1.4, 0.8));
+      break;
+    }
     case 'star': {
       g.add(new THREE.Mesh(starGeometry(), new THREE.MeshBasicMaterial({ color: 0xffe066 })));
       g.add(glowSprite(0xffd54f, 3.6, 0.9));
@@ -202,7 +216,7 @@ export function buildWorld(scene) {
   const windowMats = [];
   const bulbMats = [];
   const bulbGlow = new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffd27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
-  const groundY = (x, z) => heightAt(x, z);
+  const groundY = (x, z) => groundAt(x, z);
 
   scene.background = new THREE.Color('#86cfff');
   scene.fog = new THREE.Fog('#86cfff', 90, 420);
@@ -466,6 +480,142 @@ export function buildWorld(scene) {
     colliders.push({ x: ISLAND.x - 0.7, z: ISLAND.z + 0.6, r: 0.5 });
   }
 
+  // ---- the villains' island (far away from the main land): beach, jungle, mountain, the cell
+  let seaDen = null;
+  let cellGate = null;
+  {
+    const R = DEN.r + 62, seg = 130;
+    const igeo = new THREE.PlaneGeometry(R * 2, R * 2, seg, seg);
+    igeo.rotateX(-Math.PI / 2);
+    const ip = igeo.attributes.position;
+    const icol = new Float32Array(ip.count * 3);
+    const ic2 = new THREE.Color();
+    for (let i = 0; i < ip.count; i++) {
+      const x = ip.getX(i) + DEN.x, z = ip.getZ(i) + DEN.z, h = denHeight(x, z);
+      ip.setY(i, h);
+      const n = 0.5 + 0.5 * Math.sin(x * 0.3) * Math.cos(z * 0.25);
+      let r, g, b;
+      if (h < 0.2) { r = 0.55; g = 0.6; b = 0.5; }
+      else if (h < 1.7) { r = 0.93; g = 0.85; b = 0.63; }
+      else if (h < 14) { r = 0.3 + 0.06 * n; g = 0.52 + 0.06 * n; b = 0.26; }
+      else { r = 0.42 + 0.05 * n; g = 0.4 + 0.04 * n; b = 0.4; }
+      ic2.setRGB(r, g, b, THREE.SRGBColorSpace);
+      icol[i * 3] = ic2.r; icol[i * 3 + 1] = ic2.g; icol[i * 3 + 2] = ic2.b;
+    }
+    igeo.setAttribute('color', new THREE.BufferAttribute(icol, 3));
+    igeo.computeVertexNormals();
+    const island = new THREE.Mesh(igeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    island.position.set(DEN.x, 0, DEN.z);
+    scene.add(island);
+
+    seaDen = new THREE.Mesh(new THREE.CircleGeometry(700, 48), water.material);
+    seaDen.rotation.x = -Math.PI / 2;
+    seaDen.position.set(DEN.x, WATER_Y, DEN.z);
+    scene.add(seaDen);
+
+    // palm trees on the beach and in the jungle
+    const pr2 = mulberry32(808);
+    const palmTrunk = lam(0x9a6b3f), palmLeaf = lam(0x2e9e5b);
+    for (let i = 0; i < 34; i++) {
+      const a = pr2() * Math.PI * 2, d = 12 + pr2() * (DEN.r - 6);
+      const x = DEN.x + Math.cos(a) * d, z = DEN.z + Math.sin(a) * d;
+      if (Math.hypot(x - CELL.x, z - CELL.z) < 12 || Math.hypot(x - DEN_MOUNTAIN.x, z - DEN_MOUNTAIN.z) < 14) continue;
+      const h = denHeight(x, z);
+      if (h < 1.6 || h > 9) continue;
+      const g = new THREE.Group(); g.position.set(x, h, z);
+      const s = 0.8 + pr2() * 0.7;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.22, 4.4 * s, 7), palmTrunk);
+      trunk.position.y = 2.1 * s; trunk.rotation.z = (pr2() - 0.5) * 0.3; g.add(trunk);
+      for (let k = 0; k < 7; k++) {
+        const f = new THREE.Mesh(new THREE.ConeGeometry(0.3, 2.6 * s, 4), palmLeaf);
+        const aa = (k / 7) * Math.PI * 2;
+        f.position.set(Math.cos(aa) * 0.9 * s, 4.4 * s, Math.sin(aa) * 0.9 * s); f.rotation.set(Math.sin(aa) * 1.2, 0, -Math.cos(aa) * 1.2); g.add(f);
+      }
+      scene.add(g);
+      colliders.push({ x, z, r: 0.4 });
+    }
+
+    // the cell: a fenced yard with a gate, a lean-to roof, hay and lanterns
+    const cy = groundAt(CELL.x, CELL.z), half = CELL.half;
+    const wood = lam(0x8a5a3c), dark = lam(0x5c3b25), hay = lam(0xe2c05a);
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(half * 2, 0.08, half * 2), lam(0x9c7650));
+    floor.position.set(CELL.x, cy + 0.04, CELL.z); scene.add(floor);
+    const barGeo = new THREE.CylinderGeometry(0.06, 0.06, 3.1, 6); barGeo.translate(0, 1.55, 0);
+    const bars = [];
+    const step = 0.72, nb = Math.floor((half * 2) / step);
+    for (let i = 0; i <= nb; i++) {
+      const o = -half + (i / nb) * half * 2;
+      bars.push([CELL.x + o, CELL.z - half], [CELL.x - half, CELL.z + o], [CELL.x + half, CELL.z + o]);
+      if (Math.abs(o) > 1.35) bars.push([CELL.x + o, CELL.z + half]);
+    }
+    const barMesh = new THREE.InstancedMesh(barGeo, wood, bars.length);
+    bars.forEach(([x, z], i) => { dm.position.set(x, cy, z); dm.rotation.set(0, 0, 0); dm.scale.set(1, 1, 1); dm.updateMatrix(); barMesh.setMatrixAt(i, dm.matrix); });
+    barMesh.instanceMatrix.needsUpdate = true;
+    scene.add(barMesh);
+    const rail = (cx, cz, w, d, y) => { const r = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, d), dark); r.position.set(cx, cy + y, cz); scene.add(r); };
+    for (const y of [0.35, 1.7, 3.1]) {
+      rail(CELL.x, CELL.z - half, half * 2 + 0.3, 0.14, y);
+      rail(CELL.x - half, CELL.z, 0.14, half * 2, y);
+      rail(CELL.x + half, CELL.z, 0.14, half * 2, y);
+      rail(CELL.x - (half + 1.2) / 2, CELL.z + half, half - 1.2, 0.14, y);
+      rail(CELL.x + (half + 1.2) / 2, CELL.z + half, half - 1.2, 0.14, y);
+    }
+    // the locked gate
+    const gate = new THREE.Group(); gate.position.set(CELL.x, cy, CELL.z + half);
+    for (let k = -3; k <= 3; k++) { const b = new THREE.Mesh(barGeo, dark); b.position.x = k * 0.38; gate.add(b); }
+    for (const y of [0.5, 2.5]) { const r = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.16, 0.16), dark); r.position.y = y; gate.add(r); }
+    const lock = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.4, 0.14), lam(0xffd54f)); lock.position.set(0.9, 1.6, 0.12); gate.add(lock);
+    scene.add(gate);
+    // lean-to roof over the back of the yard
+    const roofM = new THREE.Mesh(new THREE.BoxGeometry(half * 2 + 0.8, 0.18, 4.6), lam(0x6d4b2f));
+    roofM.position.set(CELL.x, cy + 3.5, CELL.z - half + 1.9); roofM.rotation.x = -0.12; scene.add(roofM);
+    for (const sx of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 3.5, 6), dark);
+      post.position.set(CELL.x + sx * (half - 0.4), cy + 1.75, CELL.z - half + 4); scene.add(post);
+    }
+    // hay beds, a bucket and a blanket
+    for (const [sx, sz] of [[-3.6, -3.6], [-1.2, -4.1], [3.4, -3.8]]) {
+      const h = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.35, 1.2), hay); h.position.set(CELL.x + sx, cy + 0.22, CELL.z + sz); h.rotation.y = sx * 0.1; scene.add(h);
+    }
+    const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.24, 0.45, 10), lam(0x777b85)); bucket.position.set(CELL.x + 4, cy + 0.3, CELL.z - 1.5); scene.add(bucket);
+    const blanket = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.05, 1.1), lam(0xa05a6a)); blanket.position.set(CELL.x + 1.6, cy + 0.1, CELL.z - 3.1); scene.add(blanket);
+    // lanterns at the corners and by the gate
+    const lanternBulb = lam(0xfff3c4, { emissive: 0xffa94d, emissiveIntensity: 0 }); bulbMats.push(lanternBulb);
+    for (const [lx, lz] of [[-half - 0.7, -half - 0.7], [half + 0.7, -half - 0.7], [-half - 0.7, half + 0.7], [half + 0.7, half + 0.7], [-2.2, half + 1.2], [2.2, half + 1.2]]) {
+      const x = CELL.x + lx, z = CELL.z + lz, y = groundAt(x, z);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 2.6, 6), dark); pole.position.set(x, y + 1.3, z);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), lanternBulb); bulb.position.set(x, y + 2.75, z);
+      const gl = new THREE.Sprite(bulbGlow); gl.scale.set(3.4, 3.4, 1); gl.position.set(x, y + 2.75, z);
+      scene.add(pole, bulb, gl);
+    }
+    // a warning sign on the beach path
+    {
+      const sx = DEN.x + 8, sz = DEN.z + 46, sy = groundAt(sx, sz);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 2.6, 6), dark); post.position.set(sx, sy + 1.3, sz); scene.add(post);
+      const board = textSprite('KEEP OUT! Hemant & Vishal', 512, 128, 'bold 52px system-ui, sans-serif', 'rgba(60,20,20,0.92)', '#ffd7d7');
+      board.scale.set(3.6, 0.9, 1); board.position.set(sx, sy + 2.9, sz); scene.add(board);
+    }
+    // the villains' lair on top of the mountain: a dark stone hall with a red light
+    {
+      const px = DEN_MOUNTAIN.x, pz = DEN_MOUNTAIN.z, py = groundAt(px, pz);
+      const hall = new THREE.Mesh(new THREE.BoxGeometry(10, 5, 8), lam(0x4a4650)); hall.position.set(px, py + 2.3, pz); scene.add(hall);
+      const hroof = new THREE.Mesh(new THREE.ConeGeometry(7.4, 3.6, 4), lam(0x3a1f26)); hroof.rotation.y = Math.PI / 4; hroof.position.set(px, py + 6.6, pz); scene.add(hroof);
+      const red = glowSprite(0xff3b30, 26, 0.85); red.position.set(px, py + 8.5, pz); scene.add(red);
+      const flagPole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 4, 5), dark); flagPole.position.set(px + 4.5, py + 7.2, pz); scene.add(flagPole);
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(2, 1.2), new THREE.MeshBasicMaterial({ color: 0xb71c1c, side: THREE.DoubleSide })); flag.position.set(px + 5.5, py + 8.6, pz); scene.add(flag);
+    }
+
+    // fence walls the players bump into, and a locked gate (removed later when the girls are rescued)
+    const t = 0.3;
+    colliders.push({ x: CELL.x, z: CELL.z - half, hw: half + t, hd: t });
+    colliders.push({ x: CELL.x - half, z: CELL.z, hw: t, hd: half });
+    colliders.push({ x: CELL.x + half, z: CELL.z, hw: t, hd: half });
+    colliders.push({ x: CELL.x - (half + 1.2) / 2, z: CELL.z + half, hw: (half - 1.2) / 2 + t, hd: t });
+    colliders.push({ x: CELL.x + (half + 1.2) / 2, z: CELL.z + half, hw: (half - 1.2) / 2 + t, hd: t });
+    cellGate = { x: CELL.x, z: CELL.z + half, hw: 1.2, hd: t, gate: true };
+    colliders.push(cellGate);
+  }
+
   // ---- clouds
   const clouds = [];
   const cr = mulberry32(99);
@@ -502,7 +652,7 @@ export function buildWorld(scene) {
   for (const it of ITEMS) {
     if (it.kind === 'kitten') continue;
     const model = makeItemModel(it.kind);
-    const baseY = groundY(it.x, it.z) + (it.kind === 'star' ? 2.2 : 1.1);
+    const baseY = groundY(it.x, it.z) + (it.kind === 'star' ? 2.2 : it.kind === 'moonflower' ? 0.95 : 1.1);
     model.position.set(it.x, baseY, it.z);
     scene.add(model);
     itemObjs[it.id] = { group: model, baseY, phase: Math.random() * 6.28, collected: false, kind: it.kind };
@@ -654,12 +804,13 @@ export function buildWorld(scene) {
     bulbGlow.opacity = 0.85 * (1 - day);
     water.material.opacity = 0.74 + Math.sin(t * 0.8) * 0.03;
     water.position.y = WATER_Y + Math.sin(t * 1.1) * 0.03;
+    if (seaDen) seaDen.position.y = water.position.y;
     for (const c of clouds) { c.position.x += dt * 1.4; if (c.position.x > 300) c.position.x = -300; }
 
     // mission objects
     for (const id in itemObjs) {
       const o = itemObjs[id];
-      const night = o.kind === 'star' ? isNight(hour) : true;
+      const night = NIGHT_KINDS.has(o.kind) ? isNight(hour) : true;
       o.group.visible = !o.collected && night;
       if (!o.group.visible) continue;
       o.group.position.y = o.baseY + Math.sin(t * 2 + o.phase) * 0.18;
@@ -760,7 +911,7 @@ export function buildWorld(scene) {
       const o = itemObjs[id];
       const got = !!st.collected[id];
       if (got && !o.collected && !silent) {
-        const c = { apple: 0xff8a80, flower: 0xff9ccf, snack: 0xffc2a0, star: 0xffe066 }[o.kind] || 0xffffff;
+        const c = { apple: 0xff8a80, flower: 0xff9ccf, snack: 0xffc2a0, star: 0xffe066, moonflower: 0xa9c8ff }[o.kind] || 0xffffff;
         burst(o.group.position.x, o.group.position.y, o.group.position.z, c, 26, 4);
       }
       o.collected = got;

@@ -1,16 +1,21 @@
-// Shared by the server and the browser: terrain, world layout, missions and the world clock.
+// Shared by the server and the browser: terrain, world layout, missions, story and the world clock.
 // Keep this file free of any browser or Node specific code.
 
 export const WORLD_HALF = 240;
 export const WATER_Y = 0;
 export const DAY_LEN = 600; // real seconds for one in-game day
 
-export const WHOS = ['karan', 'ishu'];
-export const NAMES = { karan: 'Karan', ishu: 'Ishu' };
+// ---------------------------------------------------------------- players
+export const WHOS = ['karan', 'ishu', 'hariom', 'jaylakshmi'];
+export const NAMES = { karan: 'Karan', ishu: 'Ishu', hariom: 'Hari Om', jaylakshmi: 'Jay Lakshmi' };
+export const GIRLS = ['ishu', 'jaylakshmi'];
+export const BOYS = ['karan', 'hariom'];
+export const isGirl = (w) => GIRLS.includes(w);
 export const ANIMS = ['idle', 'walk', 'run', 'swim', 'jump', 'sit'];
-export const EMOTES = ['❤️', '😊', '👋', '😂', '😘', '⭐', '🌸', '🥰'];
+export const EMOTES = ['❤️', '😊', '👋', '😂', '😘', '⭐', '🌸', '🥰', '😨', '💪'];
 export const COLLECT_RADIUS = 2.8;
 
+// ---------------------------------------------------------------- places
 export const LAKE = { x: 70, z: -50, r: 34 };
 export const ISLAND = { x: 70, z: -50, r: 8 };
 export const HOME = { x: 22, z: 34 };
@@ -21,9 +26,17 @@ export const CHERRY = { x: -85, z: -70, r: 30 };
 export const LAVENDER = { x: -15, z: -115, w: 46, d: 24 };
 export const PINK_VALLEY = { x: 115, z: 75, r: 28 };
 
+// The villains' island is a separate piece of the world, very far away from the main land.
+export const DEN = { x: 900, z: 900, r: 52 };
+export const CELL = { x: DEN.x, z: DEN.z + 30, half: 5.5 }; // the yard where the girls are kept
+// Where the kidnapping happens (in the flower garden).
+export const KIDNAP_SPOT = { x: GARDEN.x + 14, z: GARDEN.z + 2 };
+export const KIDNAP_MS = 26000; // length of the kidnapping cutscene
+
 const clamp01 = (t) => Math.min(1, Math.max(0, t));
 const smooth = (t) => { t = clamp01(t); return t * t * (3 - 2 * t); };
 
+// ---------------------------------------------------------------- terrain of the main land
 function baseH(x, z) {
   let h = 5
     + 2.0 * Math.sin(x * 0.021) * Math.cos(z * 0.026)
@@ -69,6 +82,34 @@ export function waterDepth(x, z) {
   return WATER_Y - heightAt(x, z);
 }
 
+// ---------------------------------------------------------------- terrain of the villains' island
+export const DEN_MOUNTAIN = { x: DEN.x, z: DEN.z - 26, h: 36, s: 18 };
+
+export function denHeight(x, z) {
+  const d = Math.hypot(x - DEN.x, z - DEN.z);
+  let h = d < DEN.r ? 3 : 3 - smooth((d - DEN.r) / 22) * 14;
+  if (d < DEN.r && Math.hypot(x - CELL.x, z - CELL.z) > 14) h += 0.12 * Math.sin(x * 0.2) * Math.cos(z * 0.17);
+  const mx = x - DEN_MOUNTAIN.x, mz = z - DEN_MOUNTAIN.z;
+  h += DEN_MOUNTAIN.h * Math.exp(-(mx * mx + mz * mz) / (DEN_MOUNTAIN.s * DEN_MOUNTAIN.s));
+  return h;
+}
+
+export const inDen = (x, z) => Math.hypot(x - DEN.x, z - DEN.z) < 400;
+export const groundAt = (x, z) => (inDen(x, z) ? denHeight(x, z) : heightAt(x, z));
+export const waterDepthAt = (x, z) => (inDen(x, z) ? WATER_Y - denHeight(x, z) : waterDepth(x, z));
+
+// Keeps a player inside the part of the world they are in.
+export function clampToWorld(x, z) {
+  if (inDen(x, z)) {
+    const dx = x - DEN.x, dz = z - DEN.z, d = Math.hypot(dx, dz), max = DEN.r + 34;
+    if (d > max) return [DEN.x + (dx / d) * max, DEN.z + (dz / d) * max];
+    return [x, z];
+  }
+  const lim = WORLD_HALF - 3;
+  return [Math.max(-lim, Math.min(lim, x)), Math.max(-lim, Math.min(lim, z))];
+}
+
+// ---------------------------------------------------------------- things to collect
 export const ITEMS = [
   { id: 'kitten', kind: 'kitten', mission: 'kitten', x: -76, z: 60 },
 
@@ -90,8 +131,19 @@ export const ITEMS = [
   { id: 'star6', kind: 'star', mission: 'stars', x: -10, z: 140 },
   { id: 'star7', kind: 'star', mission: 'stars', x: -140, z: 100 },
   { id: 'star8', kind: 'star', mission: 'stars', x: 70, z: -50 }, // on the hidden island
+
+  // Story chapter 1: glowing moonflowers in the garden. Only Ishu and Jay Lakshmi can pick them, only at night.
+  { id: 'moon1', kind: 'moonflower', mission: 'moon', x: -50, z: 38 },
+  { id: 'moon2', kind: 'moonflower', mission: 'moon', x: -72, z: 33 },
+  { id: 'moon3', kind: 'moonflower', mission: 'moon', x: -86, z: 46 },
+  { id: 'moon4', kind: 'moonflower', mission: 'moon', x: -56, z: 66 },
+  { id: 'moon5', kind: 'moonflower', mission: 'moon', x: -42, z: 54 },
+  { id: 'moon6', kind: 'moonflower', mission: 'moon', x: -68, z: 72 },
 ];
 export const ITEM_BY_ID = Object.fromEntries(ITEMS.map((i) => [i.id, i]));
+export const NIGHT_KINDS = new Set(['star', 'moonflower']);
+export const itemNeedsNight = (it) => NIGHT_KINDS.has(it.kind);
+export const canCollect = (it, who) => it.kind !== 'moonflower' || isGirl(who);
 
 export const MISSIONS = {
   kitten: { title: 'The Lost Kitten', icon: '🐱', reward: 25 },
@@ -108,13 +160,24 @@ export function progressOf(world) {
     kitten: { found: !!col.kitten, done: !!done.kitten },
     picnic: { have: have('picnic'), total: total('picnic'), done: !!done.picnic },
     stars: { have: have('stars'), total: total('stars'), done: !!done.stars },
+    moon: { have: have('moon'), total: total('moon') },
   };
 }
 
+// Story stages: 'flowers' (pick moonflowers) -> 'kidnap' (cutscene) -> 'captive' (girls are on the island)
+export const STORY_STAGES = ['flowers', 'kidnap', 'captive'];
+export const newStory = () => ({ stage: 'flowers', at: 0 });
+
 export function spawnFor(who) {
-  return { x: HOME.x + (who === 'karan' ? -4 : 4), z: HOME.z + 11 };
+  const off = { karan: -4, ishu: 4, hariom: -8, jaylakshmi: 8 }[who] || 0;
+  return { x: HOME.x + off, z: HOME.z + 11 };
+}
+export function cellSpawnFor(who) {
+  const off = { ishu: -2.2, jaylakshmi: 2.2 }[who] || 0;
+  return { x: CELL.x + off, z: CELL.z + 0.5 };
 }
 
+// ---------------------------------------------------------------- world clock
 // World clock: { startMs, startHour }. Returns an hour in [0, 24).
 export function hourAt(nowMs, clock) {
   const t = (nowMs - clock.startMs) / 1000;

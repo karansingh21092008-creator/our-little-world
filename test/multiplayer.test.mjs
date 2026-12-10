@@ -1,0 +1,301 @@
+// End-to-end test: starts the real server and plays through the whole co-op flow with real
+// WebSocket clients (no mocks). Run with: npm test
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+import * as S from '../shared.js';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+let passed = 0;
+function check(cond, label) {
+  if (!cond) { console.error('  FAIL: ' + label); process.exitCode = 1; throw new Error('Test failed: ' + label); }
+  passed++; console.log('  ok  : ' + label);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function startServer(port, dataDir, env = {}) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, ...env } });
+    const timer = setTimeout(() => reject(new Error('server did not start')), 8000);
+    p.stdout.on('data', (d) => { if (String(d).includes('running')) { clearTimeout(timer); resolve(p); } });
+    p.stderr.on('data', (d) => process.stderr.write(d));
+    p.on('error', reject);
+  });
+}
+const stopServer = (p) => new Promise((resolve) => { p.on('exit', resolve); p.kill('SIGTERM'); });
+
+function client(port) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://localhost:${port}/ws`);
+    const c = { ws, msgs: [], bin: [], waiters: [] };
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) { c.bin.push(Buffer.from(raw)); return; }
+      const m = JSON.parse(raw.toString());
+      c.msgs.push(m);
+      c.waiters = c.waiters.filter((w) => { if (w.pred(m)) { w.res(m); return false; } return true; });
+    });
+    c.send = (o) => ws.send(JSON.stringify(o));
+    c.wait = (pred, ms = 2500) => new Promise((res, rej) => {
+      const hit = c.msgs.find(pred);
+      if (hit) return res(hit);
+      const w = { pred, res };
+      c.waiters.push(w);
+      setTimeout(() => { c.waiters = c.waiters.filter((x) => x !== w); rej(new Error('timeout waiting for message')); }, ms);
+    });
+    c.clear = () => { c.msgs.length = 0; c.bin.length = 0; };
+    ws.on('open', () => resolve(c));
+    ws.on('error', reject);
+  });
+}
+
+const pos = (x, z, extra = {}) => ({ t: 'state', x, y: S.groundAt(x, z), z, ry: 0, a: 'walk', ...extra });
+
+async function main() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiw-test-'));
+  const PORT = 4100 + Math.floor(Math.random() * 400);
+  let server = await startServer(PORT, dataDir);
+
+  console.log('Rooms and invite codes');
+  const karan = await client(PORT);
+  karan.send({ t: 'create', who: 'karan' });
+  const kJoined = await karan.wait((m) => m.t === 'joined');
+  check(/^[A-Z2-9]{5}$/.test(kJoined.code), 'Karan creates a room and gets a 5 character invite code');
+  check(kJoined.who === 'karan' && !!kJoined.token, 'Karan receives a private reconnect token');
+  check(Object.keys(kJoined.peers).sort().join() === 'hariom,ishu,jaylakshmi', 'The room has seats for the other three players');
+  const code = kJoined.code;
+
+  const bad = await client(PORT);
+  bad.send({ t: 'join', code: 'ZZZZZ', who: 'ishu' });
+  check((await bad.wait((m) => m.t === 'error')).msg.includes('not found'), 'Wrong code is rejected');
+  bad.ws.close();
+
+  const dup = await client(PORT);
+  dup.send({ t: 'join', code, who: 'karan' });
+  check((await dup.wait((m) => m.t === 'error')).msg.includes('already online'), 'A second Karan cannot join while Karan is online');
+  dup.ws.close();
+
+  const ishu = await client(PORT);
+  ishu.send({ t: 'join', code: code.toLowerCase(), who: 'ishu' });
+  const iJoined = await ishu.wait((m) => m.t === 'joined');
+  check(iJoined.who === 'ishu' && iJoined.peers.karan.connected === true, 'Ishu joins with the code and sees Karan online');
+  check((await karan.wait((m) => m.t === 'peer' && m.who === 'ishu' && m.connected)).connected, 'Karan is told Ishu arrived');
+
+  console.log('All four players in one room');
+  const hariom = await client(PORT);
+  hariom.send({ t: 'join', code, who: 'hariom' });
+  const hJoined = await hariom.wait((m) => m.t === 'joined');
+  const jay = await client(PORT);
+  jay.send({ t: 'join', code, who: 'jaylakshmi' });
+  const jJoined = await jay.wait((m) => m.t === 'joined');
+  check(hJoined.peers.karan.connected && hJoined.peers.ishu.connected, 'Hari Om joins and sees Karan and Ishu');
+  check(['karan', 'ishu', 'hariom'].every((w) => jJoined.peers[w].connected), 'Jay Lakshmi joins and sees all three others');
+  check((await karan.wait((m) => m.t === 'peer' && m.who === 'jaylakshmi')).connected === true, 'Karan is told Jay Lakshmi arrived');
+
+  console.log('Real-time sync, chat and emotes');
+  karan.send(pos(10, 20));
+  for (const c of [ishu, hariom, jay]) {
+    const st = await c.wait((m) => m.t === 'state' && m.who === 'karan');
+    check(st.x === 10 && st.z === 20 && st.a === 'walk', 'Karan position and animation reach a teammate');
+  }
+  ishu.send({ t: 'chat', text: '  hello   my love  ' });
+  const chat = await jay.wait((m) => m.t === 'chat');
+  check(chat.who === 'ishu' && chat.text === 'hello my love', 'Text chat reaches everyone (whitespace cleaned)');
+  hariom.send({ t: 'emote', e: S.EMOTES[0] });
+  check((await karan.wait((m) => m.t === 'emote')).e === S.EMOTES[0], 'Emotes are delivered');
+  karan.clear();
+  ishu.send({ t: 'emote', e: 'not-an-emote' });
+  ishu.send({ t: 'state', x: 'abc', y: 0, z: 0, ry: 0 });
+  await sleep(150);
+  check(karan.msgs.length === 0, 'Invalid emotes and invalid positions are ignored');
+
+  console.log('Voice chat relay');
+  for (const c of [karan, ishu, hariom, jay]) c.clear();
+  const frame = Buffer.alloc(700, 0x55);
+  hariom.ws.send(frame, { binary: true });
+  await sleep(250);
+  check(karan.bin.length === 1 && ishu.bin.length === 1 && jay.bin.length === 1, 'A voice frame reaches the other three players');
+  check(karan.bin[0][0] === S.WHOS.indexOf('hariom') && karan.bin[0].length === 701 && karan.bin[0][1] === 0x55, 'The frame says who is speaking and keeps the audio unchanged');
+  check(hariom.bin.length === 0, 'Speakers do not hear themselves');
+  hariom.ws.send(Buffer.alloc(3000), { binary: true });
+  hariom.ws.send(Buffer.alloc(2), { binary: true });
+  await sleep(150);
+  check(karan.bin.length === 1, 'Oversized and tiny voice frames are dropped');
+
+  console.log('Mission: The Lost Kitten (needs two players together)');
+  const kit = S.ITEM_BY_ID.kitten;
+  ishu.send(pos(kit.x + 60, kit.z));
+  ishu.send({ t: 'collect', id: 'kitten' });
+  await sleep(150);
+  check(!ishu.msgs.some((m) => m.t === 'collected'), 'Cannot grab the kitten from far away');
+  ishu.send(pos(kit.x + 1, kit.z));
+  await sleep(50);
+  ishu.send({ t: 'collect', id: 'kitten' });
+  const got = await karan.wait((m) => m.t === 'collected' && m.id === 'kitten');
+  check(got.who === 'ishu', 'Ishu finds the kitten and Karan sees it');
+  for (const c of [hariom, jay]) c.send(pos(200, 200)); // everyone else far away
+  karan.send(pos(S.HOME.x, S.HOME.z + 5));
+  await sleep(450);
+  check(!karan.msgs.some((m) => m.t === 'mission_done'), 'Mission does not finish with only one player home');
+  ishu.send(pos(S.HOME.x + 3, S.HOME.z + 6));
+  karan.send(pos(S.HOME.x, S.HOME.z + 5));
+  const done = await karan.wait((m) => m.t === 'mission_done' && m.key === 'kitten');
+  check(done.reward === 25, 'Two players home with the kitten completes the mission');
+  const w1 = (await jay.wait((m) => m.t === 'world' && m.world.done.kitten)).world;
+  check(w1.hearts >= 25, 'Shared hearts reward is added for everyone');
+
+  console.log('Mission: Sunset Picnic');
+  for (const it of S.ITEMS.filter((i) => i.mission === 'picnic')) {
+    karan.send(pos(it.x, it.z));
+    await sleep(30);
+    karan.send({ t: 'collect', id: it.id });
+  }
+  await karan.wait((m) => m.t === 'world' && S.progressOf(m.world).picnic.have === 9);
+  check(true, 'All 9 picnic items collected');
+  karan.send(pos(S.PICNIC.x, S.PICNIC.z));
+  hariom.send(pos(S.PICNIC.x + 2, S.PICNIC.z + 1));
+  check((await karan.wait((m) => m.t === 'mission_done' && m.key === 'picnic')).reward === 30, 'Any two players at the lake finish the picnic');
+
+  console.log('Night-only things during the day');
+  const star = S.ITEM_BY_ID.star1;
+  karan.send(pos(star.x, star.z));
+  await sleep(50);
+  karan.send({ t: 'collect', id: 'star1' });
+  const moon1 = S.ITEM_BY_ID.moon1;
+  ishu.send(pos(moon1.x, moon1.z));
+  await sleep(50);
+  ishu.send({ t: 'collect', id: 'moon1' });
+  await sleep(200);
+  check(!karan.msgs.some((m) => m.t === 'collected' && (m.id === 'star1' || m.id === 'moon1')), 'Stars and moonflowers cannot be picked during the day');
+
+  console.log('Changing the time of day');
+  karan.send({ t: 'settime', hour: 'nope' });
+  await sleep(100);
+  check(!ishu.msgs.some((m) => m.t === 'clock'), 'An invalid time is ignored');
+  karan.send({ t: 'settime', hour: 21 });
+  const clk = await ishu.wait((m) => m.t === 'clock');
+  check(S.isNight(S.hourAt(Date.now(), clk.clock)), 'Anyone can make it night and everyone is told');
+  ishu.send({ t: 'collect', id: 'moon1' });
+  await sleep(150);
+  karan.send({ t: 'collect', id: 'star1' });
+  const starGot = await jay.wait((m) => m.t === 'collected' && m.id === 'star1');
+  check(starGot.who === 'karan', 'Stars can be picked once it is night');
+  check((await jay.wait((m) => m.t === 'collected' && m.id === 'moon1')).who === 'ishu', 'Ishu can pick a moonflower at night');
+
+  console.log('Moonflowers are only for the girls');
+  const moon2 = S.ITEM_BY_ID.moon2;
+  karan.send(pos(moon2.x, moon2.z));
+  hariom.send(pos(moon2.x, moon2.z));
+  await sleep(50);
+  karan.send({ t: 'collect', id: 'moon2' });
+  hariom.send({ t: 'collect', id: 'moon2' });
+  await sleep(200);
+  check(!ishu.msgs.some((m) => m.t === 'collected' && m.id === 'moon2'), 'Karan and Hari Om cannot pick moonflowers');
+  jay.send(pos(moon2.x, moon2.z));
+  await sleep(50);
+  jay.send({ t: 'collect', id: 'moon2' });
+  check((await ishu.wait((m) => m.t === 'collected' && m.id === 'moon2')).who === 'jaylakshmi', 'Jay Lakshmi can');
+
+  console.log('Reconnect and saved progress');
+  const token = kJoined.token;
+  const lastKaranSpot = S.ITEM_BY_ID.moon2;
+  karan.ws.close();
+  check((await ishu.wait((m) => m.t === 'peer' && m.who === 'karan' && m.connected === false)).connected === false, 'Others are told Karan went offline');
+  const karan2 = await client(PORT);
+  karan2.send({ t: 'resume', code, token });
+  const back = await karan2.wait((m) => m.t === 'joined');
+  check(back.who === 'karan' && back.world.done.kitten && back.world.done.picnic, 'Karan resumes with the same token and keeps the shared progress');
+  check(back.spawn && Math.abs(back.spawn.x - lastKaranSpot.x) < 0.01 && Math.abs(back.spawn.z - lastKaranSpot.z) < 0.01, 'Karan reappears where he left off');
+  const wrong = await client(PORT);
+  wrong.send({ t: 'resume', code, token: 'nope' });
+  check((await wrong.wait((m) => m.t === 'error')).fatal === true, 'A wrong token cannot take over a character');
+  wrong.ws.close();
+
+  console.log('Server restart keeps the room');
+  await sleep(2300); // let the debounced save run
+  for (const c of [karan2, ishu, hariom, jay]) c.ws.close();
+  await stopServer(server);
+  check(fs.existsSync(path.join(dataDir, 'rooms.json')), 'Progress was saved to disk');
+  server = await startServer(PORT, dataDir);
+  const karan3 = await client(PORT);
+  karan3.send({ t: 'resume', code, token });
+  const again = await karan3.wait((m) => m.t === 'joined');
+  check(again.world.done.picnic === true && again.world.hearts >= 55, 'After a restart the same token still works and hearts are kept');
+  check(again.world.story.stage === 'flowers', 'The story is still at the flower task');
+  karan3.ws.close();
+  await stopServer(server);
+
+  console.log('Story: moonflowers, kidnapping, captive girls, reset (night server)');
+  const nightDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiw-test-night-'));
+  const NPORT = PORT + 1;
+  server = await startServer(NPORT, nightDir, { START_HOUR: '22', KIDNAP_MS: '700' });
+  const sK = await client(NPORT); sK.send({ t: 'create', who: 'karan' });
+  const sKj = await sK.wait((m) => m.t === 'joined');
+  const nightCode = sKj.code;
+  const sH = await client(NPORT); sH.send({ t: 'join', code: nightCode, who: 'hariom' }); await sH.wait((m) => m.t === 'joined');
+  const sI = await client(NPORT); sI.send({ t: 'join', code: nightCode, who: 'ishu' }); await sI.wait((m) => m.t === 'joined');
+  const sJ = await client(NPORT); sJ.send({ t: 'join', code: nightCode, who: 'jaylakshmi' }); const sJj = await sJ.wait((m) => m.t === 'joined');
+  const moons = S.ITEMS.filter((i) => i.mission === 'moon');
+  for (let i = 0; i < moons.length; i++) {
+    const girl = i % 2 === 0 ? sI : sJ;
+    girl.send(pos(moons[i].x, moons[i].z));
+    await sleep(30);
+    girl.send({ t: 'collect', id: moons[i].id });
+    if (i < moons.length - 1) await sleep(60);
+  }
+  const kid = await sK.wait((m) => m.t === 'story' && m.story.stage === 'kidnap');
+  check(kid.story.at > 0 && Math.abs(kid.serverNow - Date.now()) < 2000, 'Picking all 6 moonflowers starts the kidnapping for everyone');
+  check(!!(await sH.wait((m) => m.t === 'story' && m.story.stage === 'kidnap')), 'Hari Om (at his phone) is told too');
+  const tpI = await sI.wait((m) => m.t === 'teleport', 3000);
+  const tpJ = await sJ.wait((m) => m.t === 'teleport', 3000);
+  check(S.inDen(tpI.x, tpI.z) && S.inDen(tpJ.x, tpJ.z), 'After the cutscene Ishu and Jay Lakshmi are taken to the island');
+  check(Math.hypot(tpI.x - S.CELL.x, tpI.z - S.CELL.z) < S.CELL.half && Math.hypot(tpJ.x - S.CELL.x, tpJ.z - S.CELL.z) < S.CELL.half, 'They are inside the cell');
+  const cap = await sK.wait((m) => m.t === 'story' && m.story.stage === 'captive');
+  check(cap.story.stage === 'captive', 'Everyone is told the story moved on');
+  check(!sK.msgs.some((m) => m.t === 'teleport') && !sH.msgs.some((m) => m.t === 'teleport'), 'Karan and Hari Om stay where they are');
+  const seen = await sK.wait((m) => m.t === 'state' && m.who === 'ishu' && S.inDen(m.x, m.z));
+  check(seen.who === 'ishu', 'Karan sees where Ishu was taken');
+
+  // Ishu loses connection while captive and comes back: she must be inside the cell.
+  const iTok = (sI.msgs.find((m) => m.t === 'joined') || {}).token;
+  sI.ws.close();
+  await sleep(150);
+  const sI2 = await client(NPORT); sI2.send({ t: 'resume', code: nightCode, token: iTok });
+  const iBack = await sI2.wait((m) => m.t === 'joined');
+  check(iBack.spawn && S.inDen(iBack.spawn.x, iBack.spawn.z), 'A captive girl who reconnects is still on the island');
+  check(iBack.world.story.stage === 'captive', 'and the story stage is remembered');
+
+  // Moonflowers cannot be re-collected, reset restores the chapter.
+  sK.send({ t: 'story_reset' });
+  const rst = await sK.wait((m) => m.t === 'story' && m.reset);
+  check(rst.story.stage === 'flowers', 'Restarting the chapter puts the story back to the flower task');
+  const tpHome = await sJ.wait((m) => m.t === 'teleport' && !S.inDen(m.x, m.z), 2000);
+  check(!!tpHome, 'The girls are brought back home');
+  const wr = await sK.wait((m) => m.t === 'world' && S.progressOf(m.world).moon.have === 0);
+  check(S.progressOf(wr.world).moon.have === 0, 'The moonflowers grow again');
+
+  // A girl who never played before joins after the kidnapping.
+  sJ.ws.close(); sI2.ws.close(); sK.ws.close(); sH.ws.close();
+  await sleep(100);
+
+  console.log('Night server: collecting stars');
+  const a = await client(NPORT);
+  a.send({ t: 'create', who: 'ishu' });
+  await a.wait((m) => m.t === 'joined');
+  for (const it of S.ITEMS.filter((i) => i.kind === 'star')) {
+    a.send(pos(it.x, it.z));
+    await sleep(30);
+    a.send({ t: 'collect', id: it.id });
+  }
+  const sd = await a.wait((m) => m.t === 'mission_done' && m.key === 'stars', 3000);
+  check(sd.reward === 40, 'All 8 stars collected at night completes Star Collector');
+  a.ws.close();
+  await stopServer(server);
+
+  console.log(`\nAll ${passed} checks passed.`);
+  process.exit(0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

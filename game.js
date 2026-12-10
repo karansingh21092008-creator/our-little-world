@@ -1,12 +1,15 @@
-// Karan & Ishu: Our Little World - the game client (controls, physics, camera, UI, multiplayer).
+// Karan & Ishu: Our Little World - the game client (controls, physics, camera, UI, multiplayer, story).
 import * as THREE from 'three';
 import {
-  NAMES, EMOTES, COLLECT_RADIUS, WATER_Y, WORLD_HALF, HOME, MISSIONS, ITEMS,
-  heightAt, waterDepth, progressOf, spawnFor, hourAt, isNight, formatHour,
+  NAMES, WHOS, GIRLS, isGirl, EMOTES, COLLECT_RADIUS, WATER_Y, HOME, MISSIONS, ITEMS, KIDNAP_MS, KIDNAP_SPOT,
+  groundAt, waterDepthAt, clampToWorld, progressOf, spawnFor, hourAt, isNight, formatHour,
+  itemNeedsNight, canCollect,
 } from './shared.js';
 import { makeAvatar, animateAvatar, showEmote } from './avatar.js';
 import { buildWorld } from './world.js';
+import { createStory } from './story.js';
 import { Net } from './net.js';
+import { Voice } from './voice.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -34,6 +37,7 @@ function applyQuality() {
 }
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 900);
+const pipCam = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 900);
 function onResize() {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
@@ -44,21 +48,61 @@ window.addEventListener('orientationchange', () => setTimeout(onResize, 250));
 onResize();
 
 const world = buildWorld(scene);
+const story = createStory(scene);
 
 // ------------------------------------------------------------------ game state
 const me = {
   who: null, x: HOME.x, y: 0, z: HOME.z + 11, ry: Math.PI, vy: 0, grounded: true, swimming: false, sitting: false,
   anim: 'idle', avatar: null,
 };
-const peer = { who: null, connected: false, avatar: null, tx: 0, ty: 0, tz: 0, try_: 0, anim: 'idle', has: false };
+const peers = {}; // who -> { avatar, tx, ty, tz, try_, anim, has, connected }
 let game = { code: null, clock: null, offset: 0, inGame: false, hearts: 0 };
-let worldState = { collected: {}, done: {}, hearts: 0 };
+let worldState = { collected: {}, done: {}, hearts: 0, story: { stage: 'flowers', at: 0 } };
 const collectCooldown = {};
 const cam = { yaw: 0, pitch: 0.38, dist: 7.5, pos: new THREE.Vector3(), ready: false };
 const focus = new THREE.Vector3();
 
 const input = { jx: 0, jy: 0, jump: false, keys: new Set(), run: false };
-let uiOpen = false; // chat / menu open: don't steer
+let uiOpen = false; // chat / menu / phone open: don't steer
+let cutscene = null; // { mode: 'full' | 'pip', replay }
+let lastStage = null;
+const nowSync = () => Date.now() + game.offset;
+const others = () => WHOS.filter((w) => w !== me.who);
+const stageOf = () => (worldState.story && worldState.story.stage) || 'flowers';
+
+// ------------------------------------------------------------------ voice
+const voice = new Voice((bytes) => net.sendBin(bytes));
+window.addEventListener('pointerdown', () => voice.unlock(), { once: false, passive: true });
+
+function updateMicButton() {
+  const b = $('btnMic');
+  b.classList.remove('mic-on', 'mic-muted', 'mic-wait');
+  if (!voice.micOn) { b.textContent = '🎤'; b.title = 'Tap to talk with your friends'; return; }
+  if (voice.muted) { b.textContent = '🔇'; b.classList.add('mic-muted'); b.title = 'Microphone is muted. Tap to unmute.'; return; }
+  b.textContent = '🎙️'; b.classList.add('mic-on'); b.title = 'Microphone is on. Tap to mute.';
+}
+$('btnMic').addEventListener('click', async () => {
+  voice.unlock();
+  if (!voice.micOn) {
+    $('btnMic').classList.add('mic-wait');
+    const ok = await voice.startMic();
+    updateMicButton();
+    if (ok) toast('🎙️ Mic is on. Tap again to mute.');
+    else if (voice.error === 'NotAllowedError' || voice.error === 'SecurityError') toast('Microphone is blocked. Allow it in your browser settings and try again.');
+    else if (voice.error === 'NotFoundError') toast('No microphone found on this device.');
+    else toast('Could not start the microphone here.');
+  } else {
+    voice.setMuted(!voice.muted);
+    updateMicButton();
+    toast(voice.muted ? '🔇 You are muted' : '🎙️ You are talking');
+  }
+});
+function updateHearButton() {
+  $('btnHear').textContent = voice.deaf ? '🔇 Voice of others: off' : '🔊 Hearing everyone';
+}
+$('btnHear').addEventListener('click', () => { voice.setDeaf(!voice.deaf); updateHearButton(); });
+updateMicButton();
+updateHearButton();
 
 // ------------------------------------------------------------------ UI helpers
 function toast(text, big = false) {
@@ -85,9 +129,18 @@ function setLobbyMsg(text, ok = false) {
   el.textContent = text || '';
   el.className = 'msg' + (ok ? ' ok' : '');
 }
+function showChapter(title, text) {
+  $('ccTitle').textContent = title;
+  $('ccText').textContent = text;
+  $('chapterCard').classList.remove('hidden');
+  uiOpen = true;
+}
+$('ccOk').addEventListener('click', () => { $('chapterCard').classList.add('hidden'); uiOpen = !$('menu').classList.contains('hidden') || !$('chatForm').classList.contains('hidden'); });
 
 function renderMissions() {
   const p = progressOf(worldState);
+  const girl = isGirl(me.who);
+  const st = stageOf();
   const rows = [];
   const bar = (a, b) => `<div class="bar"><i style="width:${Math.round((a / b) * 100)}%"></i></div>`;
   const row = (key, line, barHtml = '') => {
@@ -95,7 +148,19 @@ function renderMissions() {
     const done = worldState.done[key];
     rows.push(`<div class="mission ${done ? 'done' : ''}"><b>${m.icon} ${m.title}${done ? ' ✓' : ''}</b><span>${done ? 'Completed together 💕' : line}</span>${done ? '' : barHtml}</div>`);
   };
-  row('kitten', p.kitten.found ? 'Bring the kitten home, both of you!' : 'A little meow is coming from the flower garden…');
+  // the story comes first
+  if (st === 'flowers') {
+    rows.push(`<div class="mission"><b>🌙 Moonlight Flowers</b><span>${girl
+      ? `Pick the glowing moonflowers in the garden at night ${p.moon.have}/${p.moon.total}`
+      : 'Ishu and Jay Lakshmi are picking moonflowers in the garden at night. Keep your phone close 📱'}</span>${girl ? bar(p.moon.have, p.moon.total) : ''}</div>`);
+  } else if (st === 'kidnap') {
+    rows.push('<div class="mission"><b>🚨 Something is happening…</b><span>Watch!</span></div>');
+  } else {
+    rows.push(`<div class="mission"><b>${girl ? '🔒 Locked in a cell' : '🚨 Rescue Ishu and Jay Lakshmi!'}</b><span>${girl
+      ? 'You are on Hemant and Vishal\'s island. Tap 🎤 and talk to Karan and Hari Om. They are coming for you!'
+      : 'They are on an island far away. Next chapter: pack your bags, build a car and go after them. Keep 🎤 on!'}</span></div>`);
+  }
+  row('kitten', p.kitten.found ? 'Bring the kitten home, together!' : 'A little meow is coming from the flower garden…');
   row('picnic', p.picnic.have === p.picnic.total ? 'Meet at the lake to set up the picnic!' : `Collect fruits, flowers and snacks ${p.picnic.have}/${p.picnic.total}`, bar(p.picnic.have, p.picnic.total));
   row('stars', `Find glowing stars at night ${p.stars.have}/${p.stars.total}`, bar(p.stars.have, p.stars.total));
   const collapsed = $('missions').dataset.c === '1';
@@ -109,10 +174,18 @@ function setHearts(n) {
   $('heartsN').textContent = n;
 }
 
-function setPeerUI() {
-  const name = peer.who ? NAMES[peer.who] : 'Partner';
-  $('peer').classList.toggle('on', peer.connected);
-  $('peerText').textContent = peer.connected ? `${name} is here` : `Waiting for ${name}…`;
+let peersSig = '';
+function renderPeers() {
+  const parts = others().map((w) => {
+    const p = peers[w];
+    const on = !!(p && p.connected);
+    const talk = on && voice.isHearing(WHOS.indexOf(w));
+    return { w, on, talk };
+  });
+  const sig = parts.map((x) => `${x.w}${x.on}${x.talk}`).join();
+  if (sig === peersSig) return;
+  peersSig = sig;
+  $('peers').innerHTML = parts.map((x) => `<div class="peerPill ${x.on ? 'on' : 'off'} ${x.talk ? 'talk' : ''}"><span class="dot"></span>${NAMES[x.w]}</div>`).join('');
 }
 
 // ------------------------------------------------------------------ avatars
@@ -122,12 +195,31 @@ function ensureMyAvatar() {
   me.avatar = makeAvatar(me.who, NAMES[me.who]);
   scene.add(me.avatar.root);
 }
-function ensurePeerAvatar() {
-  if (peer.avatar && peer.avatar.who === peer.who) return;
-  if (peer.avatar) scene.remove(peer.avatar.root);
-  peer.avatar = makeAvatar(peer.who, NAMES[peer.who]);
-  peer.avatar.root.visible = false;
-  scene.add(peer.avatar.root);
+function ensurePeer(who) {
+  if (!peers[who]) {
+    const av = makeAvatar(who, NAMES[who]);
+    av.root.visible = false;
+    scene.add(av.root);
+    peers[who] = { avatar: av, tx: 0, ty: 0, tz: 0, try_: 0, anim: 'idle', has: false, connected: false };
+  }
+  return peers[who];
+}
+function refreshVisibility() {
+  const hide = (w) => story.active && isGirl(w);
+  if (me.avatar) me.avatar.root.visible = !hide(me.who);
+  for (const w of WHOS) {
+    const p = peers[w];
+    if (p) p.avatar.root.visible = p.connected && p.has && !hide(w);
+  }
+}
+function setPeerState(who, s, snap) {
+  const p = ensurePeer(who);
+  p.tx = s.x; p.ty = s.y; p.tz = s.z; p.try_ = s.ry; p.anim = s.a || 'idle';
+  if (snap || !p.has) {
+    p.has = true;
+    p.avatar.root.position.set(s.x, s.y, s.z);
+    p.avatar.root.rotation.y = s.ry;
+  }
 }
 
 // ------------------------------------------------------------------ networking
@@ -137,6 +229,7 @@ const net = new Net({
     $('banner').textContent = '📶 Reconnecting…';
   },
   message: onMessage,
+  binary: (buf) => voice.handle(buf),
 });
 
 function applyWorld(w, silent) {
@@ -151,28 +244,36 @@ function onMessage(m) {
     case 'joined': {
       const first = !game.inGame || game.code !== m.code;
       game.code = m.code; game.clock = m.clock; game.offset = m.serverNow - Date.now();
-      me.who = m.who; peer.who = m.peer.who;
+      me.who = m.who;
       store.set('kiw-session', JSON.stringify({ code: m.code, token: m.token, who: m.who }));
       store.set('kiw-who', m.who);
-      ensureMyAvatar(); ensurePeerAvatar();
-      peer.connected = m.peer.connected;
-      if (m.peer.state) setPeerState(m.peer.state, true);
-      peer.avatar.root.visible = peer.connected && peer.has;
+      ensureMyAvatar();
+      for (const w of others()) {
+        const info = m.peers[w] || { connected: false, state: null };
+        const p = ensurePeer(w);
+        p.connected = info.connected;
+        if (info.state) setPeerState(w, info.state, true);
+      }
       applyWorld(m.world, first);
       if (first) {
         const sp = m.spawn || { ...spawnFor(me.who), y: 0, ry: Math.PI };
-        me.x = sp.x; me.z = sp.z; me.y = heightAt(sp.x, sp.z); me.ry = sp.ry || 0; me.vy = 0;
+        me.x = sp.x; me.z = sp.z; me.y = groundAt(sp.x, sp.z); me.ry = sp.ry || 0; me.vy = 0; me.sitting = false;
         cam.yaw = me.ry + Math.PI; cam.ready = false;
         $('lobby').classList.add('hidden');
         $('hud').classList.remove('hidden');
         $('menuCode').textContent = m.code;
-        setPeerUI();
-        toast(peer.connected ? `${NAMES[peer.who]} is already here! 💕` : `Room ${m.code} is ready. Share the code with ${NAMES[peer.who]}.`);
-      } else {
-        toast('Back online ✨');
+        $('btnPhone').classList.toggle('hidden', isGirl(me.who));
+        const online = others().filter((w) => peers[w].connected);
+        toast(online.length ? `${online.map((w) => NAMES[w]).join(', ')} ${online.length > 1 ? 'are' : 'is'} here 💕` : `Room ${m.code} is ready. Share the code with your friends.`);
+        lastStage = null;
+        phoneRead = Number(store.get(phoneKey()) || 0);
       }
       game.inGame = true;
-      setPeerUI();
+      game.joinSilent = first;
+      setStory(m.world.story, m.serverNow, { join: true });
+      refreshVisibility();
+      renderPeers();
+      if (!first) toast('Back online ✨');
       break;
     }
     case 'error':
@@ -181,31 +282,52 @@ function onMessage(m) {
         else { setLobbyMsg(m.msg); store.del('kiw-session'); updateResumeBox(); }
       }
       break;
-    case 'peer':
-      peer.connected = m.connected;
-      if (m.state) setPeerState(m.state, true);
-      if (peer.avatar) peer.avatar.root.visible = peer.connected && peer.has;
-      setPeerUI();
+    case 'peer': {
+      const p = ensurePeer(m.who);
+      p.connected = m.connected;
+      if (m.state) setPeerState(m.who, m.state, true);
+      refreshVisibility();
+      renderPeers();
       toast(m.connected ? `${NAMES[m.who]} joined 💕` : `${NAMES[m.who]} went offline. Their spot stays saved.`);
       break;
-    case 'state':
-      setPeerState(m, false);
-      if (peer.avatar && peer.connected) peer.avatar.root.visible = true;
+    }
+    case 'state': {
+      setPeerState(m.who, m, false);
+      const p = peers[m.who];
+      if (p && !p.connected) { p.connected = true; renderPeers(); }
+      refreshVisibility();
+      break;
+    }
+    case 'teleport':
+      me.x = m.x; me.z = m.z; me.y = m.y; me.ry = m.ry || 0; me.vy = 0; me.sitting = false; me.grounded = true;
+      cam.yaw = me.ry + Math.PI; cam.ready = false;
+      $('fade').classList.remove('on');
+      break;
+    case 'clock':
+      game.clock = m.clock; game.offset = m.serverNow - Date.now();
+      toast(`${NAMES[m.by] || 'Someone'} changed the time ${isNight(hourAt(nowSync(), game.clock)) ? '🌙' : '☀️'}`);
+      break;
+    case 'story':
+      worldState.story = m.story;
+      setStory(m.story, m.serverNow, { reset: !!m.reset });
       break;
     case 'chat':
       chatLine(m.who, m.text);
       break;
-    case 'emote':
-      if (peer.avatar) showEmote(peer.avatar, m.e);
+    case 'emote': {
+      const p = peers[m.who];
+      if (p) showEmote(p.avatar, m.e);
       break;
+    }
     case 'collected': {
       const kind = m.id === 'kitten' ? 'kitten' : ITEMS.find((i) => i.id === m.id)?.kind;
-      const msgs = { kitten: 'found the kitten! 🐱', apple: 'picked an apple 🍎', flower: 'picked a flower 🌸', snack: 'found a snack 🧁', star: 'caught a star ⭐' };
+      const msgs = { kitten: 'found the kitten! 🐱', apple: 'picked an apple 🍎', flower: 'picked a flower 🌸', snack: 'found a snack 🧁', star: 'caught a star ⭐', moonflower: 'picked a moonflower 🌙' };
       if (kind) toast(`${m.who === me.who ? 'You' : NAMES[m.who]} ${msgs[kind]}`);
       break;
     }
     case 'world':
       applyWorld(m.world, false);
+      setStory(m.world.story, undefined, {});
       break;
     case 'mission_done': {
       toast(`${MISSIONS[m.key].icon} ${m.title} complete! +${m.reward} ❤️`, true);
@@ -217,12 +339,132 @@ function onMessage(m) {
   }
 }
 
-function setPeerState(s, snap) {
-  peer.tx = s.x; peer.ty = s.y; peer.tz = s.z; peer.try_ = s.ry; peer.anim = s.a || 'idle';
-  if (snap || !peer.has) {
-    peer.has = true;
-    if (peer.avatar) { peer.avatar.root.position.set(s.x, s.y, s.z); peer.avatar.root.rotation.y = s.ry; }
+// ------------------------------------------------------------------ the story: cutscene, phone, chapter cards
+const phoneKey = () => `kiw-phone-${game.code}-${me.who}`;
+let phoneRead = 0;
+
+function phoneMessages() {
+  const st = stageOf();
+  const out = [];
+  const isK = me.who === 'karan';
+  if (st === 'kidnap' || st === 'captive') out.push({ from: isK ? 'Ishu 💕' : 'Jay Lakshmi', text: '📹 Video message', video: true });
+  if (st === 'captive') {
+    out.push(isK
+      ? { from: 'Ishu 💕', text: 'Karan!! They took us away in a plane… I do not know where we are. Please come 😭', sos: true }
+      : { from: 'Jay Lakshmi', text: 'Hari Om, we are locked in a cage on an island. I can see a big mountain with a red light on top. Please hurry!', sos: true });
+    out.push({ from: 'Unknown number', text: 'Want them back? Come and find us. Hemant & Vishal 😈', sos: true });
   }
+  return out;
+}
+function phoneRefresh(announce = false) {
+  if (isGirl(me.who)) return;
+  const msgs = phoneMessages();
+  const unread = Math.max(0, msgs.length - phoneRead);
+  $('phoneBadge').textContent = unread;
+  $('phoneBadge').classList.toggle('hidden', unread === 0);
+  $('btnPhone').classList.toggle('ring', announce && unread > 0);
+  if (announce && unread > 0) {
+    try { if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 400]); } catch { /* ignore */ }
+    setTimeout(() => $('btnPhone').classList.remove('ring'), 6000);
+  }
+}
+function openPhone() {
+  const msgs = phoneMessages();
+  $('phoneBody').innerHTML = msgs.length
+    ? msgs.map((m, i) => `<div class="msgBubble ${m.sos ? 'sos' : ''}"><b>${m.from}</b>${m.text}${m.video ? `<br><button data-play="${i}">▶ Play video</button>` : ''}</div>`).join('')
+    : '<div class="msgBubble">No new messages.</div>';
+  $('phone').classList.remove('hidden');
+  uiOpen = true;
+  phoneRead = msgs.length;
+  store.set(phoneKey(), String(phoneRead));
+  phoneRefresh();
+}
+function closePhone() { $('phone').classList.add('hidden'); uiOpen = !$('menu').classList.contains('hidden') || !$('chatForm').classList.contains('hidden'); }
+$('btnPhone').addEventListener('click', openPhone);
+$('phoneClose').addEventListener('click', closePhone);
+$('phone').addEventListener('click', (e) => {
+  if (e.target === $('phone')) closePhone();
+  const idx = e.target.dataset && e.target.dataset.play;
+  if (idx !== undefined) { closePhone(); beginCutscene(nowSync(), true); }
+});
+
+function beginCutscene(startAtServerMs, replay) {
+  if (story.active) story.stop(false);
+  const full = isGirl(me.who) && !replay;
+  cutscene = { mode: full ? 'full' : 'pip', replay };
+  $('pipFrom').textContent = me.who === 'karan' ? 'Ishu' : me.who === 'hariom' ? 'Jay Lakshmi' : 'Ishu';
+  story.start(startAtServerMs, nowSync, {
+    shake: full ? 0 : 1,
+    onEnd: () => endCutscene(true),
+  });
+  $('cine').classList.toggle('hidden', !full);
+  $('pip').classList.toggle('hidden', full);
+  $('hud').style.visibility = full ? 'hidden' : 'visible';
+  me.sitting = false;
+  input.jx = input.jy = 0;
+  refreshVisibility();
+  if (!full && !replay) { try { if (navigator.vibrate) navigator.vibrate([120, 80, 120]); } catch { /* ignore */ } }
+}
+function endCutscene(finished) {
+  const wasFull = cutscene && cutscene.mode === 'full';
+  const replay = cutscene && cutscene.replay;
+  if (story.active) story.stop(false);
+  cutscene = null;
+  $('cine').classList.add('hidden');
+  $('pip').classList.add('hidden');
+  $('hud').style.visibility = 'visible';
+  refreshVisibility();
+  if (finished && wasFull && !replay) {
+    // the girls fade to black while the plane takes them away; the server then teleports them
+    $('fade').classList.remove('hidden');
+    void $('fade').offsetWidth;
+    $('fade').classList.add('on');
+    setTimeout(() => { if (stageOf() !== 'captive') { $('fade').classList.remove('on'); } }, 6000);
+  }
+}
+$('cineSkip').addEventListener('click', () => endCutscene(false));
+$('pipClose').addEventListener('click', () => endCutscene(false));
+
+// called when the story stage may have changed
+function setStory(next, serverNow, opts) {
+  if (!next) return;
+  if (opts.reset) {
+    endCutscene(false);
+    $('fade').classList.remove('on');
+    lastStage = 'flowers';
+    phoneRead = 0; store.set(phoneKey(), '0');
+    phoneRefresh();
+    renderMissions();
+    toast('↺ Chapter 1 restarted. The moonflowers bloom again 🌙');
+    return;
+  }
+  if (next.stage === lastStage) return;
+  const prev = lastStage;
+  lastStage = next.stage;
+  const join = !!opts.join;
+  if (next.stage === 'kidnap') {
+    const now = serverNow !== undefined ? serverNow : nowSync();
+    const elapsed = now - next.at;
+    if (elapsed < KIDNAP_MS - 1500) beginCutscene(next.at, false);
+    phoneRefresh(true);
+    if (!isGirl(me.who)) toast('📱 New video message from ' + (me.who === 'karan' ? 'Ishu' : 'Jay Lakshmi') + '!');
+  } else if (next.stage === 'captive') {
+    phoneRefresh(!join);
+    if (!join && prev === 'kidnap') {
+      const girl = isGirl(me.who);
+      showChapter(girl ? 'Chapter 1: The Moonflower Night' : 'Chapter 1: The Moonflower Night',
+        girl
+          ? 'Hemant and Vishal flew you to their island and locked you in a cell.\n\nTap 🎤 and talk to Karan and Hari Om. They are coming to rescue you!\n\n(Next chapters: the rescue adventure.)'
+          : 'Hemant and Vishal took Ishu and Jay Lakshmi to their island far away.\n\nCheck your phone 📱 and keep 🎤 on. Talk to the girls, they are locked in a cell!\n\nNext chapter (coming soon): pack your bags, build a car, climb the mountain, cross the jungle and the lake, and rescue them.');
+    } else if (join) {
+      toast(isGirl(me.who) ? '🔒 You are locked in the cell. Talk to your friends with 🎤' : '🚨 Ishu and Jay Lakshmi are captives. Check your phone 📱');
+      phoneRefresh(false);
+    }
+  } else if (next.stage === 'flowers') {
+    phoneRefresh();
+    if (join && isGirl(me.who)) toast('🌙 Moonflowers bloom at night in the garden');
+  }
+  renderMissions();
 }
 
 // ------------------------------------------------------------------ lobby
@@ -250,14 +492,14 @@ $('btnResume').addEventListener('click', () => {
 });
 $('btnForget').addEventListener('click', () => { store.del('kiw-session'); updateResumeBox(); });
 $('btnCreate').addEventListener('click', () => {
-  if (!pickedWho) { setLobbyMsg('Please choose Karan or Ishu first.'); return; }
+  if (!pickedWho) { setLobbyMsg('Please choose who you are first.'); return; }
   setLobbyMsg('Creating your room…', true);
   net.start({ t: 'create', who: pickedWho });
 });
 function doJoin() {
-  if (!pickedWho) { setLobbyMsg('Please choose Karan or Ishu first.'); return; }
+  if (!pickedWho) { setLobbyMsg('Please choose who you are first.'); return; }
   const code = $('codeInput').value.trim();
-  if (code.length < 4) { setLobbyMsg('Enter the room code your partner shared.'); return; }
+  if (code.length < 4) { setLobbyMsg('Enter the room code your friend shared.'); return; }
   setLobbyMsg('Joining…', true);
   net.start({ t: 'join', code, who: pickedWho });
 }
@@ -269,13 +511,18 @@ if (urlCode) $('codeInput').value = urlCode.toUpperCase().replace(/[^A-Z0-9]/g, 
 
 function leaveToLobby(msg) {
   net.stop();
+  voice.stopMic(); updateMicButton();
+  endCutscene(false);
   game.inGame = false;
   $('hud').classList.add('hidden');
   $('lobby').classList.remove('hidden');
   $('menu').classList.add('hidden');
+  $('chapterCard').classList.add('hidden');
+  $('phone').classList.add('hidden');
+  $('fade').classList.remove('on');
   uiOpen = false;
-  peer.has = false; peer.connected = false;
-  if (peer.avatar) peer.avatar.root.visible = false;
+  for (const w of WHOS) if (peers[w]) { peers[w].has = false; peers[w].connected = false; peers[w].avatar.root.visible = false; }
+  lastStage = null;
   setLobbyMsg(msg || '', false);
   updateResumeBox();
 }
@@ -292,9 +539,12 @@ $('emotePop').addEventListener('click', (ev) => {
   if (me.avatar) showEmote(me.avatar, e);
   $('emotePop').classList.add('hidden');
 });
+function anyUiOpen() {
+  return !$('menu').classList.contains('hidden') || !$('chatForm').classList.contains('hidden') || !$('phone').classList.contains('hidden') || !$('chapterCard').classList.contains('hidden');
+}
 function openChat(open) {
   $('chatForm').classList.toggle('hidden', !open);
-  uiOpen = open || !$('menu').classList.contains('hidden');
+  uiOpen = anyUiOpen();
   if (open) setTimeout(() => $('chatInput').focus(), 30); else $('chatInput').blur();
 }
 $('btnChat').addEventListener('click', () => openChat($('chatForm').classList.contains('hidden')));
@@ -306,12 +556,29 @@ $('chatForm').addEventListener('submit', (ev) => {
   openChat(false);
 });
 $('btnMenu').addEventListener('click', () => { $('menu').classList.remove('hidden'); uiOpen = true; });
-$('btnCloseMenu').addEventListener('click', () => { $('menu').classList.add('hidden'); uiOpen = !$('chatForm').classList.contains('hidden'); });
+$('btnCloseMenu').addEventListener('click', () => { $('menu').classList.add('hidden'); uiOpen = anyUiOpen(); });
 $('btnLeave').addEventListener('click', () => { store.del('kiw-session'); leaveToLobby(''); });
 $('btnQuality').addEventListener('click', () => { quality = quality === 'high' ? 'low' : 'high'; store.set('kiw-quality', quality); applyQuality(); });
+$('btnTime').addEventListener('click', () => {
+  const night = isNight(hourAt(nowSync(), game.clock));
+  net.send({ t: 'settime', hour: night ? 9 : 21 });
+  $('menu').classList.add('hidden'); uiOpen = anyUiOpen();
+});
+let resetArmed = 0;
+$('btnStoryReset').addEventListener('click', () => {
+  if (!resetArmed) {
+    $('btnStoryReset').textContent = 'Tap again to restart chapter 1';
+    resetArmed = setTimeout(() => { resetArmed = 0; $('btnStoryReset').textContent = '↺ Restart story chapter 1'; }, 3500);
+    return;
+  }
+  clearTimeout(resetArmed); resetArmed = 0;
+  $('btnStoryReset').textContent = '↺ Restart story chapter 1';
+  net.send({ t: 'story_reset' });
+  $('menu').classList.add('hidden'); uiOpen = anyUiOpen();
+});
 $('btnCopy').addEventListener('click', async () => {
   const link = `${location.origin}/?room=${game.code}`;
-  const text = `Come play with me in "Karan & Ishu: Our Little World" 🌸\nRoom code: ${game.code}\n${link}`;
+  const text = `Come play with us in "Karan & Ishu: Our Little World" 🌸\nRoom code: ${game.code}\n${link}`;
   try {
     if (navigator.share) await navigator.share({ text });
     else { await navigator.clipboard.writeText(text); toast('Invite copied 💌'); }
@@ -320,9 +587,20 @@ $('btnCopy').addEventListener('click', async () => {
 
 $('btnHint').addEventListener('click', () => {
   const p = progressOf(worldState);
-  const hour = hourAt(Date.now() + game.offset, game.clock);
+  const hour = hourAt(nowSync(), game.clock);
   const mine = { x: me.x, z: me.z };
   const nearest = (list) => list.sort((a, b) => Math.hypot(a.x - mine.x, a.z - mine.z) - Math.hypot(b.x - mine.x, b.z - mine.z))[0];
+  const st = stageOf();
+  if (st === 'flowers' && isGirl(me.who) && p.moon.have < p.moon.total) {
+    if (!isNight(hour)) { toast('Moonflowers bloom only at night 🌙 Open ☰ and tap "Make it night".'); return; }
+    const left = ITEMS.filter((i) => i.mission === 'moon' && !worldState.collected[i.id]);
+    const t = nearest(left); world.showBeacon(t.x, t.z); toast('A moonflower is glowing over there 🌙');
+    return;
+  }
+  if (st === 'captive') {
+    toast(isGirl(me.who) ? '🔒 Talk to Karan and Hari Om with 🎤. They are coming!' : '🚨 Check your phone 📱 and talk to the girls with 🎤');
+    return;
+  }
   if (!p.kitten.done) {
     if (!p.kitten.found) {
       const k = ITEMS.find((i) => i.id === 'kitten');
@@ -365,7 +643,7 @@ const touchEl = $('touch');
 let joyId = null, camId = null, joyCx = 0, joyCy = 0, camLX = 0, camLY = 0;
 const joyBase = $('joyBase'), joyKnob = $('joyKnob');
 touchEl.addEventListener('pointerdown', (e) => {
-  if (!game.inGame || uiOpen) return;
+  if (!game.inGame || uiOpen || (cutscene && cutscene.mode === 'full')) return;
   touchEl.setPointerCapture(e.pointerId);
   const leftSide = e.clientX < window.innerWidth * 0.45;
   if (e.pointerType === 'mouse' || !leftSide || joyId !== null) {
@@ -408,6 +686,7 @@ window.addEventListener('keydown', (e) => {
   if (k === 'e') $('btnSit').click();
   if (k === 'h') $('btnHint').click();
   if (k === 'p') wantPhoto = true;
+  if (k === 'm') $('btnMic').click();
   input.keys.add(k);
 });
 window.addEventListener('keyup', (e) => input.keys.delete(e.key.toLowerCase()));
@@ -434,8 +713,9 @@ function collide(x, z) {
 }
 
 function stepPlayer(dt) {
+  const frozen = !!(cutscene && cutscene.mode === 'full');
   let ix = input.jx, iz = -input.jy;
-  if (!uiOpen) {
+  if (!uiOpen && !frozen) {
     const k = input.keys;
     if (k.has('a') || k.has('arrowleft')) ix -= 1;
     if (k.has('d') || k.has('arrowright')) ix += 1;
@@ -447,7 +727,7 @@ function stepPlayer(dt) {
   if (mag < 0.12) { mag = 0; ix = iz = 0; }
   const wantRun = (input.keys.has('shift') && mag > 0) || mag > 0.85;
 
-  const depth = waterDepth(me.x, me.z);
+  const depth = waterDepthAt(me.x, me.z);
   me.swimming = depth > 0.75;
   if (mag > 0 && me.sitting) me.sitting = false;
 
@@ -463,18 +743,17 @@ function stepPlayer(dt) {
     let nx = me.x + (dx / dl) * step, nz = me.z + (dz / dl) * step;
     [nx, nz] = collide(nx, nz);
     // slope limit: very steep rock faces block you, gentle slopes are fine
-    const rise = heightAt(nx, nz) - heightAt(me.x, me.z);
+    const rise = groundAt(nx, nz) - groundAt(me.x, me.z);
     const run = Math.hypot(nx - me.x, nz - me.z);
     const climbable = !me.grounded || rise <= run * 1.15 + 0.05;
     if (climbable) { me.x = nx; me.z = nz; }
-    const lim = WORLD_HALF - 3;
-    me.x = Math.max(-lim, Math.min(lim, me.x)); me.z = Math.max(-lim, Math.min(lim, me.z));
+    [me.x, me.z] = clampToWorld(me.x, me.z);
     const target = Math.atan2(dx, dz);
     let d = target - me.ry; d = Math.atan2(Math.sin(d), Math.cos(d));
     me.ry += d * Math.min(1, dt * 12);
   }
 
-  const gh = heightAt(me.x, me.z);
+  const gh = groundAt(me.x, me.z);
   if (me.swimming) {
     const surface = WATER_Y - 0.55;
     me.y += (surface - me.y) * Math.min(1, dt * 8);
@@ -495,14 +774,16 @@ function stepPlayer(dt) {
 
 // ------------------------------------------------------------------ collecting
 function tryCollect(hour) {
-  if (!game.inGame) return;
+  if (!game.inGame || (cutscene && cutscene.mode === 'full')) return;
   const now = performance.now();
   const near = [];
   const kit = ITEMS.find((i) => i.id === 'kitten');
   if (!worldState.collected.kitten) near.push({ id: 'kitten', x: kit.x, z: kit.z });
   for (const it of ITEMS) {
     if (it.kind === 'kitten' || worldState.collected[it.id]) continue;
-    if (it.kind === 'star' && !isNight(hour)) continue;
+    if (itemNeedsNight(it) && !isNight(hour)) continue;
+    if (!canCollect(it, me.who)) continue;
+    if (it.kind === 'moonflower' && stageOf() !== 'flowers') continue;
     near.push(it);
   }
   for (const it of near) {
@@ -515,15 +796,19 @@ function tryCollect(hour) {
 
 // ------------------------------------------------------------------ main loop
 const clockEl = $('clock');
-let sendT = 0, lastSent = '', hudT = 0, last = performance.now();
+let sendT = 0, lastSent = '', hudT = 0, peerT = 0, last = performance.now();
 const tmpV = new THREE.Vector3();
+const lookV = new THREE.Vector3();
+const pipView = $('pipView');
 
 function frame(nowMs) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (nowMs - last) / 1000);
   last = nowMs;
 
-  const hour = game.clock ? hourAt(Date.now() + game.offset, game.clock) : 10;
+  const hour = game.clock ? hourAt(nowSync(), game.clock) : 10;
+  if (story.active) story.update(dt);
+  const fullCut = !!(cutscene && cutscene.mode === 'full' && story.active);
 
   if (game.inGame && me.avatar) {
     stepPlayer(dt);
@@ -542,41 +827,87 @@ function frame(nowMs) {
     }
   }
 
-  if (peer.avatar && peer.has) {
-    const k = Math.min(1, dt * 9), r = peer.avatar.root;
-    r.position.x += (peer.tx - r.position.x) * k;
-    r.position.y += (peer.ty - r.position.y) * k;
-    r.position.z += (peer.tz - r.position.z) * k;
-    let d = peer.try_ - r.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d));
+  for (const w of WHOS) {
+    const p = peers[w];
+    if (!p || !p.has) continue;
+    const k = Math.min(1, dt * 9), r = p.avatar.root;
+    r.position.x += (p.tx - r.position.x) * k;
+    r.position.y += (p.ty - r.position.y) * k;
+    r.position.z += (p.tz - r.position.z) * k;
+    let d = p.try_ - r.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d));
     r.rotation.y += d * k;
-    animateAvatar(peer.avatar, peer.anim, dt);
+    animateAvatar(p.avatar, p.anim, dt);
   }
 
-  // camera follows with a little smoothing and never sinks into the ground
-  focus.set(me.x, me.y + 1.3, me.z);
-  const cp = Math.cos(cam.pitch);
-  tmpV.set(focus.x + Math.sin(cam.yaw) * cp * cam.dist, focus.y + Math.sin(cam.pitch) * cam.dist, focus.z + Math.cos(cam.yaw) * cp * cam.dist);
-  const minY = Math.max(heightAt(tmpV.x, tmpV.z) + 0.8, WATER_Y + 0.4);
-  if (tmpV.y < minY) tmpV.y = minY;
-  if (!cam.ready) { cam.pos.copy(tmpV); cam.ready = true; } else cam.pos.lerp(tmpV, Math.min(1, dt * 9));
-  camera.position.copy(cam.pos);
-  camera.lookAt(focus);
+  // camera: follows us (smoothly, never under the ground), or the cutscene director
+  if (fullCut) {
+    camera.position.copy(story.camera.pos);
+    camera.lookAt(story.camera.look);
+    focus.copy(story.camera.look);
+    cam.ready = false;
+  } else {
+    focus.set(me.x, me.y + 1.3, me.z);
+    const cp = Math.cos(cam.pitch);
+    tmpV.set(focus.x + Math.sin(cam.yaw) * cp * cam.dist, focus.y + Math.sin(cam.pitch) * cam.dist, focus.z + Math.cos(cam.yaw) * cp * cam.dist);
+    const minY = Math.max(groundAt(tmpV.x, tmpV.z) + 0.8, WATER_Y + 0.4);
+    if (tmpV.y < minY) tmpV.y = minY;
+    if (!cam.ready) { cam.pos.copy(tmpV); cam.ready = true; } else cam.pos.lerp(tmpV, Math.min(1, dt * 9));
+    camera.position.copy(cam.pos);
+    camera.lookAt(focus);
+  }
 
   const players = {};
   if (me.who) players[me.who] = { x: me.x, z: me.z, ry: me.ry };
-  if (peer.who && peer.avatar && peer.avatar.root.visible) players[peer.who] = { x: peer.avatar.root.position.x, z: peer.avatar.root.position.z, ry: peer.avatar.root.rotation.y };
+  for (const w of WHOS) { const p = peers[w]; if (p && p.avatar.root.visible) players[w] = { x: p.avatar.root.position.x, z: p.avatar.root.position.z, ry: p.avatar.root.rotation.y }; }
   world.update(dt, hour, focus, players);
 
   renderer.render(scene, camera);
+
+  // the "phone video": the same scene seen by another camera inside the phone frame
+  if (cutscene && cutscene.mode === 'pip' && story.active) {
+    const r = pipView.getBoundingClientRect();
+    const bx = 8; // the frame border
+    const w = r.width - bx * 2, h = r.height;
+    if (w > 20 && h > 20) {
+      pipCam.aspect = w / h;
+      pipCam.updateProjectionMatrix();
+      pipCam.position.copy(story.camera.pos);
+      lookV.copy(story.camera.look);
+      pipCam.lookAt(lookV);
+      const vx = r.left + bx, vy = window.innerHeight - r.bottom;
+      renderer.setScissorTest(true);
+      renderer.setViewport(vx, vy, w, h);
+      renderer.setScissor(vx, vy, w, h);
+      renderer.render(scene, pipCam);
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+    }
+  }
   if (wantPhoto) { wantPhoto = false; savePhoto(); }
 
+  if (story.active) {
+    const cap = story.caption;
+    if (cutscene && cutscene.mode === 'full') { if ($('cineCap').textContent !== cap) $('cineCap').textContent = cap; }
+    else if ($('pipCap').textContent !== cap) $('pipCap').textContent = cap;
+  }
+
+  peerT += dt;
+  if (peerT > 0.2) { peerT = 0; renderPeers(); }
   hudT += dt;
   if (hudT > 0.5) {
     hudT = 0;
-    clockEl.textContent = `${isNight(hour) ? '🌙' : '☀️'} ${formatHour(hour)}`;
+    const night = isNight(hour);
+    clockEl.textContent = `${night ? '🌙' : '☀️'} ${formatHour(hour)}`;
+    $('btnTime').textContent = night ? '☀️ Make it day' : '🌙 Make it night';
   }
 }
 requestAnimationFrame(frame);
 
 // Small hooks so the automatic tests can look at the game from outside.
-window.__kiw = { me, peer, game, world, get worldState() { return worldState; }, camera, cam };
+window.__kiw = {
+  me, peers, game, world, story, voice, cam, camera, scene,
+  get worldState() { return worldState; },
+  get cutscene() { return cutscene; },
+  beginCutscene,
+  endCutscene,
+};
