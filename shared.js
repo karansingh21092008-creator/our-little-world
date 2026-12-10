@@ -245,9 +245,9 @@ export function progressOf(world) {
 // Story stages: 'flowers' (pick moonflowers) -> 'kidnap' (cutscene) -> 'captive' (girls are on the island)
 // Chapter 2: 'captive' (pack the bags) -> 'car' (find car parts) -> 'drive' (drive to the mountain) -> 'climb' (cross the mountain)
 // -> 'jungle' (find fruit) -> 'camp' (firewood) -> 'sleep' (night by the fire) -> 'lake' (raft logs) -> 'ferry' -> 'island'.
-export const STORY_STAGES = ['flowers', 'kidnap', 'captive', 'car', 'drive', 'climb', 'jungle', 'camp', 'sleep', 'lake', 'ferry', 'island'];
+export const STORY_STAGES = ['flowers', 'kidnap', 'captive', 'car', 'drive', 'climb', 'jungle', 'camp', 'sleep', 'lake', 'ferry', 'island', 'boss', 'rescue', 'freed'];
 export const stageIndex = (st) => STORY_STAGES.indexOf(st);
-export const girlsCaptive = (st) => stageIndex(st) >= 2;
+export const girlsCaptive = (st) => stageIndex(st) >= 2 && st !== 'freed';
 export const ITEM_STAGES = ['captive', 'car', 'jungle', 'camp', 'lake'];
 export const STAGE_AFTER = (st) => STORY_STAGES[stageIndex(st) + 1];
 // Where both boys must be together to finish a stage: { pt, r }.
@@ -256,7 +256,24 @@ export const STAGE_GOALS = {
   climb: { pt: WILD_PTS.summit, r: 9 },
   sleep: { pt: WILD_PTS.camp, r: 9 },
   lake: { pt: WILD_PTS.raft, r: 7 },
+  rescue: { pt: { x: CELL.x, z: CELL.z + CELL.half + 2 }, r: 9 },
 };
+
+// ---------------------------------------------------------------- chapter 3: the villains' island
+// Cartoon fight: knives knock guards out from behind, blasters need a few hits, nobody is hurt for real.
+export const PLAYER_HP = 100;
+export const GUARD_HP = 2;
+export const BOSS_HP = 10;
+export const AMMO_PER_KO = 10;
+export const MAX_AMMO = 40;
+export const GUARD_SPAWNS = [
+  { x: 865, z: 895, dx: 0, dz: 14 }, { x: 870, z: 925, dx: 12, dz: 0 }, { x: 872, z: 912, dx: 8, dz: 8 },
+  { x: 890, z: 905, dx: 14, dz: 0 }, { x: 915, z: 900, dx: 0, dz: 14 }, { x: 930, z: 890, dx: -10, dz: 10 },
+  { x: 920, z: 925, dx: -12, dz: 0 }, { x: 880, z: 937, dx: 12, dz: 0 }, { x: 900, z: 945, dx: 0, dz: -6 },
+  { x: 935, z: 915, dx: 0, dz: 14 }, { x: 865, z: 880, dx: 0, dz: -12 }, { x: 935, z: 875, dx: 0, dz: 12 },
+];
+export const BOSS_SPAWNS = [{ id: 'hemant', x: 893, z: 880 }, { id: 'vishal', x: 907, z: 880 }];
+export const FOE_NAMES = { hemant: 'Hemant', vishal: 'Vishal' };
 export const newStory = () => ({ stage: 'flowers', at: 0 });
 
 export function spawnFor(who) {

@@ -13,6 +13,7 @@ const LOOKS = {
   hariom:     { g: 'm', shirt: 0xff9f43, pants: 0xf3ead7, hair: 0x15100d, shoe: 0x8a5a3c, label: '#d9741a', style: 'side', tilak: true, skin: SKIN_DARK },
   jaylakshmi: { g: 'f', shirt: 0x2bb8a8, pants: SKIN,     hair: 0x20120c, shoe: 0xffe0a8, label: '#12998a', style: 'bun', bindi: true },
   hemant:     { g: 'm', shirt: 0x1d1d25, pants: 0x2b2b36, hair: 0x101010, shoe: 0x111111, label: '#d32f2f', style: 'cap', shades: true, skin: SKIN_DARK },
+  guard:      { g: 'm', shirt: 0x4f6b3a, pants: 0x2f3b2a, hair: 0x15100d, shoe: 0x111111, label: '#5b7a3a', style: 'cap', shades: true },
   vishal:     { g: 'm', shirt: 0x4a2f63, pants: 0x1d1d25, hair: 0x101010, shoe: 0x222222, label: '#b71c1c', style: 'beanie', shades: true },
 };
 export const LABEL_COLORS = Object.fromEntries(Object.entries(LOOKS).map(([k, v]) => [k, v.label]));
@@ -353,4 +354,16 @@ export function animateAvatar(av, anim, dt) {
     av.bubble.position.y = 2.55 + Math.sin(av.time * 4) * 0.04 + (1 - Math.min(1, av.bubbleT)) * 0.1;
     if (av.bubbleT <= 0) av.bubble.visible = false;
   }
+}
+
+// A toy-like blaster that an avatar can hold (shown in front of the body, pointing forward).
+export function makeGun() {
+  const g = new THREE.Group();
+  const dark = new THREE.MeshLambertMaterial({ color: 0x2b2b33 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.16, 0.5), dark); body.position.set(0, 0, 0.25); g.add(body);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.35, 6), new THREE.MeshLambertMaterial({ color: 0x555566 }));
+  barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.03, 0.62); g.add(barrel);
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.2, 0.1), dark); grip.position.set(0, -0.14, 0.08); grip.rotation.x = 0.25; g.add(grip);
+  g.position.set(0.28, 1.0, 0.3);
+  return g;
 }

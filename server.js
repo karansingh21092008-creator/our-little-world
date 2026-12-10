@@ -251,6 +251,7 @@ function checkStage(room) {
   if (!g || !twoNearBoys(room, g)) return;
   if (st === 'drive') setStage(room, 'climb');
   else if (st === 'climb') setStage(room, 'jungle');
+  else if (st === 'rescue') setStage(room, 'freed');
   else if (st === 'sleep' && !w.story.sleeping) { setClock(room, 21); setStage(room, 'sleep', { sleeping: true }); }
 }
 
@@ -262,9 +263,188 @@ function twoNearBoys(room, g) {
   });
 }
 
+
+// ---------------------------------------------------------------- chapter 3: guards, bosses and the fight
+const FOE_TICK_MS = 100;
+const fstate = (st) => ({ patrol: 0, alert: 1, down: 2 }[st]);
+
+function ensureFoes(room) {
+  if (room.foes) return;
+  const stage = room.world.story.stage;
+  const bossStage = S.stageIndex(stage) >= S.stageIndex('boss');
+  room.foes = S.GUARD_SPAWNS.map((g, i) => ({
+    id: 'g' + (i + 1), kind: 'guard', x: g.x, z: g.z, hx: g.x, hz: g.z, ax: g.x, az: g.z, bx: g.x + g.dx, bz: g.z + g.dz,
+    ry: 0, st: bossStage ? 'down' : 'patrol', hp: bossStage ? 0 : S.GUARD_HP, cd: 1, wait: 0, toB: true, seen: 0,
+  }));
+  if (stage === 'boss' || stage === 'rescue') spawnBosses(room, stage === 'rescue');
+}
+function spawnBosses(room, defeated) {
+  for (const b of S.BOSS_SPAWNS) {
+    if (room.foes.some((f) => f.id === b.id)) continue;
+    room.foes.push({ id: b.id, kind: 'boss', x: b.x, z: b.z, hx: b.x, hz: b.z, ry: Math.PI, st: defeated ? 'down' : 'alert', hp: defeated ? 0 : S.BOSS_HP, cd: 1.5, wait: 0, seen: 0 });
+  }
+}
+const pstatOf = (room, who) => {
+  const p = room.players[who];
+  if (p && p.hp === undefined) { p.hp = S.PLAYER_HP; p.ammo = p.ammo || 0; p.down = false; }
+  return p;
+};
+function sendStat(room, who) {
+  const p = pstatOf(room, who);
+  if (p) toRoom(room, { t: 'pstat', who, hp: Math.round(p.hp), ammo: p.ammo || 0, down: !!p.down });
+}
+// boys who can be shot at right now
+function targets(room) {
+  const now = Date.now(), out = [];
+  for (const b of S.BOYS) {
+    const p = pstatOf(room, b);
+    if (!isConnected(p) || !p.state || now - p.state.at > FRESH_MS * 2 || p.down || !S.inDen(p.state.x, p.state.z)) continue;
+    out.push({ who: b, p, x: p.state.x, z: p.state.z });
+  }
+  return out;
+}
+function damagePlayer(room, t, dmg) {
+  const p = t.p;
+  p.hp = Math.max(0, p.hp - dmg); p.lastHit = Date.now();
+  if (p.hp <= 0 && !p.down) {
+    p.down = true;
+    toRoom(room, { t: 'knocked', who: t.who });
+    setTimeout(() => {
+      p.down = false; p.hp = S.PLAYER_HP; p.lastHit = Date.now();
+      if (room.world.story.stage === 'island' || room.world.story.stage === 'boss') placePlayer(room, t.who, S.ARRIVE.x, S.ARRIVE.z + (t.who === 'karan' ? -2 : 2), Math.PI / 2);
+      sendStat(room, t.who);
+    }, 4000);
+  }
+  sendStat(room, t.who);
+}
+function noise(room, x, z, r) {
+  for (const f of room.foes || []) if (f.st === 'patrol' && f.kind === 'guard' && Math.hypot(f.x - x, f.z - z) < r) { f.st = 'alert'; f.seen = Date.now(); }
+}
+function knockOut(room, f, byWho, stealth) {
+  f.st = 'down'; f.hp = 0;
+  const p = pstatOf(room, byWho);
+  if (p && f.kind === 'guard') { p.ammo = Math.min(S.MAX_AMMO, (p.ammo || 0) + S.AMMO_PER_KO); sendStat(room, byWho); }
+  toRoom(room, { t: 'foeko', id: f.id, by: byWho, stealth: !!stealth });
+  if (f.kind === 'guard' && room.foes.filter((g) => g.kind === 'guard').every((g) => g.st === 'down') && room.world.story.stage === 'island') {
+    spawnBosses(room, false);
+    setStage(room, 'boss');
+  } else if (f.kind === 'boss' && room.foes.filter((g) => g.kind === 'boss').every((g) => g.st === 'down') && room.world.story.stage === 'boss') {
+    setStage(room, 'rescue');
+  }
+}
+function foeStep(room, dt) {
+  const T = targets(room), now = Date.now();
+  for (const f of room.foes) {
+    if (f.st === 'down') continue;
+    let near = null, nd = 1e9;
+    for (const t of T) { const d = Math.hypot(t.x - f.x, t.z - f.z); if (d < nd) { nd = d; near = t; } }
+    if (f.kind === 'guard' && f.st === 'patrol') {
+      if (near) {
+        const fx = Math.sin(f.ry), fz = Math.cos(f.ry), dx = near.x - f.x, dz = near.z - f.z;
+        const cos = (fx * dx + fz * dz) / (nd || 1);
+        if (nd < 5 || (nd < 16 && cos > 0.55)) { f.st = 'alert'; f.seen = now; }
+      }
+      if (f.st === 'patrol') {
+        if (f.wait > 0) f.wait -= dt;
+        else {
+          const tx = f.toB ? f.bx : f.ax, tz = f.toB ? f.bz : f.az, dx = tx - f.x, dz = tz - f.z, d = Math.hypot(dx, dz);
+          if (d < 0.4) { f.toB = !f.toB; f.wait = 1.2; } else { f.x += (dx / d) * 1.5 * dt; f.z += (dz / d) * 1.5 * dt; f.ry = Math.atan2(dx, dz); f.moving = true; }
+        }
+      }
+      continue;
+    }
+    // alert guards and bosses
+    if (!near) { f.moving = false; if (f.kind === 'guard' && now - f.seen > 5000) f.st = 'patrol'; continue; }
+    if (nd < 24) f.seen = now;
+    if (f.kind === 'guard' && now - f.seen > 6000 && nd > 22) { f.st = 'patrol'; continue; }
+    const stop = f.kind === 'boss' ? 12 : 9, speed = f.kind === 'boss' ? 2.4 : 3.2;
+    f.ry = Math.atan2(near.x - f.x, near.z - f.z);
+    f.moving = false;
+    if (nd > stop && Math.hypot(f.x - f.hx, f.z - f.hz) < (f.kind === 'boss' ? 9 : 30)) {
+      f.x += Math.sin(f.ry) * speed * dt; f.z += Math.cos(f.ry) * speed * dt; f.moving = true;
+    }
+    f.cd -= dt;
+    if (nd < (f.kind === 'boss' ? 34 : 24) && f.cd <= 0) {
+      f.cd = f.kind === 'boss' ? 0.9 : 1.3;
+      const hit = Math.random() < (f.kind === 'boss' ? 0.5 : 0.42);
+      toRoom(room, { t: 'shot', from: [+f.x.toFixed(1), +f.z.toFixed(1)], to: [+near.x.toFixed(1), +near.z.toFixed(1)], hit, by: f.id });
+      if (hit) damagePlayer(room, near, f.kind === 'boss' ? 8 : 9);
+    }
+  }
+  // slow healing
+  for (const b of S.BOYS) {
+    const p = pstatOf(room, b);
+    if (p && !p.down && p.hp < S.PLAYER_HP && now - (p.lastHit || 0) > 5000) { p.hp = Math.min(S.PLAYER_HP, p.hp + 5 * dt); if (Math.abs(p.hp - Math.round(p.hp)) < 0.3 * 5 * dt || p.hp >= S.PLAYER_HP) { /* sent below */ } }
+  }
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const room of rooms.values()) {
+    const stage = room.world.story.stage;
+    if (stage !== 'island' && stage !== 'boss' && stage !== 'rescue') { if (room.foes && stage === 'freed') { room.foes = null; toRoom(room, { t: 'foes', f: [] }); } continue; }
+    if (!S.BOYS.concat(S.GIRLS).some((w) => isConnected(room.players[w]))) continue;
+    ensureFoes(room);
+    if (stage !== 'rescue') foeStep(room, FOE_TICK_MS / 1000);
+    toRoom(room, { t: 'foes', f: room.foes.map((f) => [f.id, +f.x.toFixed(1), +f.z.toFixed(1), +f.ry.toFixed(2), fstate(f.st), f.hp, f.moving ? 1 : 0]) });
+    if (!room.lastStat || now - room.lastStat > 1000) { room.lastStat = now; for (const b of S.BOYS) if (isConnected(room.players[b])) sendStat(room, b); }
+  }
+}, FOE_TICK_MS);
+
+function handleStab(room, who) {
+  const p = pstatOf(room, who);
+  if (!p || !p.state || p.down || S.isGirl(who) || !room.foes) return;
+  let best = null, bd = 2.7;
+  for (const f of room.foes) { if (f.st === 'down') continue; const d = Math.hypot(f.x - p.state.x, f.z - p.state.z); if (d < bd) { bd = d; best = f; } }
+  toRoom(room, { t: 'swing', who });
+  if (!best) return;
+  const fx = Math.sin(best.ry), fz = Math.cos(best.ry), dx = p.state.x - best.x, dz = p.state.z - best.z;
+  const behind = (fx * dx + fz * dz) / (Math.hypot(dx, dz) || 1) < -0.3;
+  if (best.kind === 'guard' && best.st === 'patrol' && behind) { knockOut(room, best, who, true); return; }
+  best.hp -= 1; best.seen = Date.now();
+  if (best.kind === 'guard') best.st = 'alert';
+  if (best.hp <= 0) knockOut(room, best, who, false);
+}
+function handleShoot(room, who, m) {
+  const p = pstatOf(room, who);
+  if (!p || !p.state || p.down || S.isGirl(who) || !room.foes || !(p.ammo > 0)) return;
+  if (![m.dx, m.dz].every(finite)) return;
+  const now = Date.now();
+  if (now - (p.lastShot || 0) < 250) return;
+  p.lastShot = now;
+  const len = Math.hypot(m.dx, m.dz) || 1, ax = m.dx / len, az = m.dz / len;
+  p.ammo -= 1;
+  let best = null, bd = 34;
+  for (const f of room.foes) {
+    if (f.st === 'down') continue;
+    const dx = f.x - p.state.x, dz = f.z - p.state.z, d = Math.hypot(dx, dz);
+    if (d < bd && (dx * ax + dz * az) / (d || 1) > 0.965) { bd = d; best = f; }
+  }
+  const to = best ? [best.x, best.z] : [p.state.x + ax * 30, p.state.z + az * 30];
+  toRoom(room, { t: 'shot', from: [+p.state.x.toFixed(1), +p.state.z.toFixed(1)], to: [+to[0].toFixed(1), +to[1].toFixed(1)], hit: !!best, by: who });
+  noise(room, p.state.x, p.state.z, 32);
+  if (best) {
+    best.hp -= 1; best.seen = now;
+    if (best.kind === 'guard' && best.st === 'patrol') best.st = 'alert';
+    if (best.hp <= 0) knockOut(room, best, who, false);
+  }
+  sendStat(room, who);
+}
+
+// Back to the start of chapter 3: guards stand again, girls locked, boys on the beach.
+function resetChapter3(room) {
+  clearTimeout(room.stageTimer);
+  room.foes = null;
+  for (const b of S.BOYS) { const p = pstatOf(room, b); if (p) { p.hp = S.PLAYER_HP; p.ammo = 0; p.down = false; } placePlayer(room, b, S.ARRIVE.x, S.ARRIVE.z + (b === 'karan' ? -2 : 2), Math.PI / 2); }
+  for (const w of S.GIRLS) placeCaptive(room, w);
+  setStage(room, 'island');
+  for (const b of S.BOYS) sendStat(room, b);
+}
+
 // Back to the beginning of chapter 2 (bags), everybody at home, girls still in the cell.
 function resetChapter2(room) {
   clearTimeout(room.stageTimer);
+  room.foes = null;
+  for (const b of S.BOYS) { const pp = room.players[b]; if (pp) { pp.hp = S.PLAYER_HP; pp.ammo = 0; pp.down = false; } }
   for (const it of S.ITEMS) if (it.stage) delete room.world.collected[it.id];
   room.world.car = null;
   for (const b of S.BOYS) {
@@ -278,6 +458,7 @@ function resetChapter2(room) {
 function resetStory(room) {
   clearTimeout(room.storyTimer);
   clearTimeout(room.stageTimer);
+  room.foes = null;
   room.world.story = S.newStory();
   room.world.car = null;
   for (const it of S.ITEMS) if (it.mission === 'moon' || it.stage) delete room.world.collected[it.id];
@@ -481,6 +662,15 @@ function handleGame(ws, m) {
     }
     case 'story_reset':
       resetStory(room);
+      break;
+    case 'stab':
+      handleStab(room, who);
+      break;
+    case 'shoot':
+      handleShoot(room, who, m);
+      break;
+    case 'story_ch3':
+      if (S.stageIndex(room.world.story.stage) >= S.stageIndex('island')) resetChapter3(room);
       break;
     case 'story_ch2':
       if (S.stageIndex(room.world.story.stage) >= 2) resetChapter2(room);

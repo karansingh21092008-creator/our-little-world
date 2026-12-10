@@ -484,6 +484,7 @@ export function buildWorld(scene) {
   // ---- the villains' island (far away from the main land): beach, jungle, mountain, the cell
   let seaDen = null;
   let cellGate = null;
+  let gateGroup = null;
   {
     const R = DEN.r + 62, seg = 130;
     const igeo = new THREE.PlaneGeometry(R * 2, R * 2, seg, seg);
@@ -567,6 +568,7 @@ export function buildWorld(scene) {
     for (const y of [0.5, 2.5]) { const r = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.16, 0.16), dark); r.position.y = y; gate.add(r); }
     const lock = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.4, 0.14), lam(0xffd54f)); lock.position.set(0.9, 1.6, 0.12); gate.add(lock);
     scene.add(gate);
+    gateGroup = gate;
     // lean-to roof over the back of the yard
     const roofM = new THREE.Mesh(new THREE.BoxGeometry(half * 2 + 0.8, 0.18, 4.6), lam(0x6d4b2f));
     roofM.position.set(CELL.x, cy + 3.5, CELL.z - half + 1.9); roofM.rotation.x = -0.12; scene.add(roofM);
@@ -771,9 +773,16 @@ export function buildWorld(scene) {
   const warm = new THREE.Color(0xfff0d0), dusk = new THREE.Color(0xffa070), moonC = new THREE.Color(0x9db4ff);
   const hemiSkyDay = new THREE.Color(0xbfe3ff), hemiSkyNight = new THREE.Color(0x3a4a8a);
   const hemiGndDay = new THREE.Color(0x6a8f5a), hemiGndNight = new THREE.Color(0x1c2a2c);
+  const setGate = (open) => {
+    if (!gateGroup) return;
+    gateGroup.visible = !open;
+    const i = colliders.indexOf(cellGate);
+    if (open && i >= 0) colliders.splice(i, 1);
+    if (!open && i < 0) colliders.push(cellGate);
+  };
   const wild = buildWild(scene);
   for (const c of wild.colliders) colliders.push(c);
-  const api = { colliders, night: 0, state, wild };
+  const api = { colliders, night: 0, state, wild, setGate };
 
   api.update = function update(dt, hour, focus, players, serverNow = Date.now()) {
     t += dt;
