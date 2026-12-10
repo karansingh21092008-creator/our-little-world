@@ -15,12 +15,14 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
 const PUBLIC_DIR = __dirname;
 // Only the game files are public (never server.js, data or package files).
-const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js', 'voice.js', 'story.js']);
+const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js', 'voice.js', 'story.js', 'wild.js']);
 const VENDOR_DIR = path.join(__dirname, 'node_modules', 'three', 'build');
 
 const ROOM_TTL_MS = 30 * 24 * 3600 * 1000;
 const FRESH_MS = 6000; // a player position older than this does not count for "players nearby"
 const KID_MS = Number(process.env.KIDNAP_MS) || S.KIDNAP_MS;
+const SLEEP_MS = Number(process.env.SLEEP_MS) || 9000;
+const FERRY_MS = Number(process.env.FERRY_MS) || S.FERRY_MS;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const EMOTE_SET = new Set(S.EMOTES);
 const ANIM_SET = new Set(S.ANIMS);
@@ -91,12 +93,14 @@ function loadRooms() {
           done: r.world?.done || {},
           hearts: r.world?.hearts || 0,
           story: r.world?.story || S.newStory(),
+          car: r.world?.car || null,
         },
         players,
         lastCheck: 0,
       };
       rooms.set(r.code, room);
       if (room.world.story.stage === 'kidnap') scheduleCaptive(room);
+      scheduleStageTimer(room);
     }
     console.log(`Loaded ${rooms.size} room(s) from disk`);
   } catch { /* first run */ }
@@ -128,7 +132,7 @@ function saveRooms() {
 }
 
 const isConnected = (p) => !!(p && p.ws && p.ws.readyState === 1);
-const publicWorld = (room) => ({ collected: room.world.collected, done: room.world.done, hearts: room.world.hearts, story: room.world.story });
+const publicWorld = (room) => ({ collected: room.world.collected, done: room.world.done, hearts: room.world.hearts, story: room.world.story, car: room.world.car || null });
 const currentHour = (room) => S.hourAt(Date.now(), room.clock);
 
 function send(ws, obj) {
@@ -191,10 +195,96 @@ function toCaptive(room) {
   markDirty();
 }
 
+
+// ---------------------------------------------------------------- chapter 2: the journey
+function setStage(room, stage, extra = {}) {
+  room.world.story = { stage, at: Date.now(), ...extra };
+  toRoom(room, { t: 'story', story: room.world.story, serverNow: Date.now() });
+  toRoom(room, { t: 'world', world: publicWorld(room) });
+  scheduleStageTimer(room);
+  markDirty();
+}
+
+function setClock(room, hour) {
+  room.clock = { startMs: Date.now(), startHour: hour };
+  toRoom(room, { t: 'clock', clock: room.clock, serverNow: Date.now(), by: null });
+}
+
+function startDrive(room) {
+  const car = S.WILD_PTS.car;
+  room.world.car = { x: car.x, z: car.z, ry: Math.PI / 2, seats: [null, null] };
+  const st = S.WILD_PTS.start;
+  placePlayer(room, 'karan', st.x, st.z - 2, Math.PI / 2);
+  placePlayer(room, 'hariom', st.x, st.z + 2, Math.PI / 2);
+  setStage(room, 'drive');
+}
+
+function scheduleStageTimer(room) {
+  clearTimeout(room.stageTimer);
+  const st = room.world.story;
+  if (st.stage === 'sleep' && st.sleeping) {
+    room.stageTimer = setTimeout(() => { setClock(room, 6); setStage(room, 'lake'); }, Math.max(250, st.at + SLEEP_MS - Date.now()));
+  } else if (st.stage === 'ferry') {
+    room.stageTimer = setTimeout(() => {
+      placePlayer(room, 'karan', S.ARRIVE.x, S.ARRIVE.z - 2, Math.PI / 2);
+      placePlayer(room, 'hariom', S.ARRIVE.x, S.ARRIVE.z + 2, Math.PI / 2);
+      setStage(room, 'island');
+    }, Math.max(250, st.at + FERRY_MS + 400 - Date.now()));
+  }
+}
+
+// Called whenever something changes (an item is picked up or a player moves).
+function checkStage(room) {
+  const w = room.world, st = w.story.stage;
+  if (S.ITEM_STAGES.includes(st)) {
+    const p = S.progressOf(w).stage(st);
+    if (p.total && p.have === p.total) {
+      if (st === 'captive') setStage(room, 'car');
+      else if (st === 'car') startDrive(room);
+      else if (st === 'jungle') setStage(room, 'camp');
+      else if (st === 'camp') setStage(room, 'sleep');
+      else if (st === 'lake' && twoNearBoys(room, S.STAGE_GOALS.lake)) setStage(room, 'ferry');
+    }
+    return;
+  }
+  const g = S.STAGE_GOALS[st];
+  if (!g || !twoNearBoys(room, g)) return;
+  if (st === 'drive') setStage(room, 'climb');
+  else if (st === 'climb') setStage(room, 'jungle');
+  else if (st === 'sleep' && !w.story.sleeping) { setClock(room, 21); setStage(room, 'sleep', { sleeping: true }); }
+}
+
+function twoNearBoys(room, g) {
+  const now = Date.now();
+  return S.BOYS.every((b) => {
+    const p = room.players[b];
+    return isConnected(p) && p.state && now - p.state.at <= FRESH_MS && Math.hypot(p.state.x - g.pt.x, p.state.z - g.pt.z) <= g.r;
+  });
+}
+
+// Back to the beginning of chapter 2 (bags), everybody at home, girls still in the cell.
+function resetChapter2(room) {
+  clearTimeout(room.stageTimer);
+  for (const it of S.ITEMS) if (it.stage) delete room.world.collected[it.id];
+  room.world.car = null;
+  for (const b of S.BOYS) {
+    const h = S.spawnFor(b);
+    placePlayer(room, b, h.x, h.z, Math.PI);
+  }
+  setClock(room, 20);
+  setStage(room, 'captive');
+}
+
 function resetStory(room) {
   clearTimeout(room.storyTimer);
+  clearTimeout(room.stageTimer);
   room.world.story = S.newStory();
-  for (const it of S.ITEMS) if (it.mission === 'moon') delete room.world.collected[it.id];
+  room.world.car = null;
+  for (const it of S.ITEMS) if (it.mission === 'moon' || it.stage) delete room.world.collected[it.id];
+  for (const b of S.BOYS) {
+    const p = room.players[b];
+    if (p && p.state && (S.inWild(p.state.x, p.state.z) || S.inDen(p.state.x, p.state.z))) { const h = S.spawnFor(b); placePlayer(room, b, h.x, h.z, Math.PI); }
+  }
   for (const w of S.GIRLS) {
     const p = room.players[w];
     if (p && p.state && S.inDen(p.state.x, p.state.z)) { const h = S.spawnFor(w); placePlayer(room, w, h.x, h.z, Math.PI); }
@@ -218,7 +308,7 @@ function attach(ws, room, who, token) {
   room.lastActive = Date.now();
 
   // A captive girl always comes back inside the cell, never outside it.
-  if (room.world.story.stage === 'captive' && S.isGirl(who)) {
+  if (S.girlsCaptive(room.world.story.stage) && S.isGirl(who)) {
     const st = room.players[who].state;
     if (!st || !S.inDen(st.x, st.z)) {
       const c = S.cellSpawnFor(who);
@@ -261,7 +351,7 @@ function handleAuth(ws, m) {
       createdAt: Date.now(),
       lastActive: Date.now(),
       clock: { startMs: Date.now(), startHour: process.env.START_HOUR !== undefined ? Number(process.env.START_HOUR) : 9 },
-      world: { collected: {}, done: {}, hearts: 0, story: S.newStory() },
+      world: { collected: {}, done: {}, hearts: 0, story: S.STORY_STAGES.includes(process.env.START_STAGE) ? { stage: process.env.START_STAGE, at: Date.now() } : S.newStory() },
       players: emptyPlayers(),
       lastCheck: 0,
     };
@@ -317,6 +407,7 @@ function checkMissions(room) {
   if (!w.done.kitten && prog.kitten.found && twoNear(room, S.HOME, 15)) completeMission(room, 'kitten');
   if (!w.done.picnic && prog.picnic.have === prog.picnic.total && twoNear(room, S.PICNIC, 12)) completeMission(room, 'picnic');
   if (!w.done.stars && prog.stars.have === prog.stars.total) completeMission(room, 'stars');
+  checkStage(room);
 }
 
 // Position updates arrive many times a second; check missions at most every 300 ms, but never miss the last one.
@@ -336,12 +427,14 @@ function tryCollect(room, who, id) {
   if (S.itemNeedsNight(item) && !S.isNight(currentHour(room))) return;
   if (!S.canCollect(item, who)) return;
   if (item.kind === 'moonflower' && room.world.story.stage !== 'flowers') return;
+  if (!S.itemActive(item, room.world.story.stage)) return;
   room.world.collected[id] = who;
   if (item.kind !== 'kitten') room.world.hearts += 1;
   toRoom(room, { t: 'collected', id, who });
   toRoom(room, { t: 'world', world: publicWorld(room) });
   markDirty();
   checkMissions(room);
+  checkStage(room);
   if (item.mission === 'moon' && S.progressOf(room.world).moon.have === S.progressOf(room.world).moon.total) startKidnap(room);
 }
 
@@ -389,6 +482,39 @@ function handleGame(ws, m) {
     case 'story_reset':
       resetStory(room);
       break;
+    case 'story_ch2':
+      if (S.stageIndex(room.world.story.stage) >= 2) resetChapter2(room);
+      break;
+    case 'car_enter': {
+      const car = room.world.car;
+      if (!car || S.isGirl(who) || car.seats.includes(who)) return;
+      const pst = p.state;
+      if (!pst || Math.hypot(pst.x - car.x, pst.z - car.z) > 12) return;
+      const i = car.seats[0] === null ? 0 : car.seats[1] === null ? 1 : -1;
+      if (i < 0) return;
+      car.seats[i] = who;
+      toRoom(room, { t: 'car', car });
+      break;
+    }
+    case 'car_leave': {
+      const car = room.world.car;
+      if (!car) return;
+      const i = car.seats.indexOf(who);
+      if (i < 0) return;
+      car.seats[i] = null;
+      // the passenger becomes the driver if the driver gets out
+      if (i === 0 && car.seats[1]) { car.seats[0] = car.seats[1]; car.seats[1] = null; }
+      toRoom(room, { t: 'car', car });
+      break;
+    }
+    case 'car': {
+      const car = room.world.car;
+      if (!car || car.seats[0] !== who || ![m.x, m.z, m.ry].every(finite)) return;
+      if (Math.abs(m.x) > 1400 || Math.abs(m.z) > 1400) return;
+      car.x = m.x; car.z = m.z; car.ry = m.ry;
+      toRoom(room, { t: 'car', car }, who);
+      break;
+    }
     case 'ping':
       send(ws, { t: 'pong' });
       break;
@@ -432,6 +558,12 @@ wss.on('connection', (ws) => {
     if (p && p.ws === ws) {
       p.ws = null;
       p.lastSeen = Date.now();
+      const car = room.world.car;
+      if (car && car.seats.includes(who)) {
+        car.seats = car.seats.map((x) => (x === who ? null : x));
+        if (!car.seats[0] && car.seats[1]) { car.seats[0] = car.seats[1]; car.seats[1] = null; }
+        toRoom(room, { t: 'car', car });
+      }
       toRoom(room, { t: 'peer', who, connected: false }, who);
       markDirty();
     }

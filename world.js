@@ -4,6 +4,7 @@ import {
   WORLD_HALF, WATER_Y, LAKE, ISLAND, HOME, CAFE, PICNIC, GARDEN, CHERRY, LAVENDER, PINK_VALLEY,
   ITEMS, heightAt, progressOf, isNight, DEN, CELL, DEN_MOUNTAIN, groundAt, denHeight, NIGHT_KINDS,
 } from './shared.js';
+import { buildWild, makeChapterItem } from './wild.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
@@ -150,7 +151,7 @@ function makeKitten() {
   return g;
 }
 
-function makeItemModel(kind) {
+function makeItemModel(kind, icon) {
   const g = new THREE.Group();
   switch (kind) {
     case 'apple': {
@@ -205,7 +206,7 @@ function makeItemModel(kind) {
       g.add(glowSprite(0xffd54f, 3.6, 0.9));
       break;
     }
-    default: break;
+    default: return makeChapterItem(kind, icon);
   }
   return g;
 }
@@ -651,11 +652,11 @@ export function buildWorld(scene) {
   }
   for (const it of ITEMS) {
     if (it.kind === 'kitten') continue;
-    const model = makeItemModel(it.kind);
+    const model = makeItemModel(it.kind, it.icon);
     const baseY = groundY(it.x, it.z) + (it.kind === 'star' ? 2.2 : it.kind === 'moonflower' ? 0.95 : 1.1);
     model.position.set(it.x, baseY, it.z);
     scene.add(model);
-    itemObjs[it.id] = { group: model, baseY, phase: Math.random() * 6.28, collected: false, kind: it.kind };
+    itemObjs[it.id] = { group: model, baseY, phase: Math.random() * 6.28, collected: false, kind: it.kind, stage: it.stage };
   }
 
   // picnic: glowing ring while waiting, then blanket and basket
@@ -763,16 +764,18 @@ export function buildWorld(scene) {
 
   // ---- per-frame
   let t = 0;
-  let state = { collected: {}, done: {}, hearts: 0 };
+  let state = { collected: {}, done: {}, hearts: 0, story: { stage: 'flowers' } };
   const skyC = new THREE.Color();
   const sunDir = new THREE.Vector3();
   const lightDir = new THREE.Vector3();
   const warm = new THREE.Color(0xfff0d0), dusk = new THREE.Color(0xffa070), moonC = new THREE.Color(0x9db4ff);
   const hemiSkyDay = new THREE.Color(0xbfe3ff), hemiSkyNight = new THREE.Color(0x3a4a8a);
   const hemiGndDay = new THREE.Color(0x6a8f5a), hemiGndNight = new THREE.Color(0x1c2a2c);
-  const api = { colliders, night: 0, state };
+  const wild = buildWild(scene);
+  for (const c of wild.colliders) colliders.push(c);
+  const api = { colliders, night: 0, state, wild };
 
-  api.update = function update(dt, hour, focus, players) {
+  api.update = function update(dt, hour, focus, players, serverNow = Date.now()) {
     t += dt;
 
     // time of day
@@ -808,10 +811,11 @@ export function buildWorld(scene) {
     for (const c of clouds) { c.position.x += dt * 1.4; if (c.position.x > 300) c.position.x = -300; }
 
     // mission objects
+    const curStage = (state.story && state.story.stage) || 'flowers';
     for (const id in itemObjs) {
       const o = itemObjs[id];
       const night = NIGHT_KINDS.has(o.kind) ? isNight(hour) : true;
-      o.group.visible = !o.collected && night;
+      o.group.visible = !o.collected && night && (!o.stage || o.stage === curStage);
       if (!o.group.visible) continue;
       o.group.position.y = o.baseY + Math.sin(t * 2 + o.phase) * 0.18;
       o.group.rotation.y = t * 1.1 + o.phase;
@@ -901,6 +905,7 @@ export function buildWorld(scene) {
       if (petPos[i * 3 + 1] < petGround[i]) petPos[i * 3 + 1] = petGround[i] + 12 + (i % 5);
     }
     petGeo.attributes.position.needsUpdate = true;
+    wild.update(dt, hour, players, state, serverNow);
   };
 
   // snapshot from the server; silent = no sparkles (used when joining)
@@ -911,7 +916,7 @@ export function buildWorld(scene) {
       const o = itemObjs[id];
       const got = !!st.collected[id];
       if (got && !o.collected && !silent) {
-        const c = { apple: 0xff8a80, flower: 0xff9ccf, snack: 0xffc2a0, star: 0xffe066, moonflower: 0xa9c8ff }[o.kind] || 0xffffff;
+        const c = { apple: 0xff8a80, flower: 0xff9ccf, snack: 0xffc2a0, star: 0xffe066, moonflower: 0xa9c8ff, bag: 0xffd27a, part: 0x9fd8ff, fruit: 0xffa9c9, wood: 0xffc58a, log: 0xffc58a }[o.kind] || 0xffffff;
         burst(o.group.position.x, o.group.position.y, o.group.position.z, c, 26, 4);
       }
       o.collected = got;

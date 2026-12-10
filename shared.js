@@ -95,11 +95,59 @@ export function denHeight(x, z) {
 }
 
 export const inDen = (x, z) => Math.hypot(x - DEN.x, z - DEN.z) < 400;
-export const groundAt = (x, z) => (inDen(x, z) ? denHeight(x, z) : heightAt(x, z));
-export const waterDepthAt = (x, z) => (inDen(x, z) ? WATER_Y - denHeight(x, z) : waterDepth(x, z));
+
+// ---------------------------------------------------------------- the wild lands (chapter 2)
+// A long valley: road -> mountain -> jungle -> lake. u runs along the journey (x), v is sideways (z).
+export const WILD = { x: -1300, z: -1000, len: 640, half: 52 };
+export const wildU = (x) => x - WILD.x;
+export const wildV = (z) => z - WILD.z;
+export const inWild = (x, z) => x < -500 && z < -500;
+export const WILD_PTS = {
+  start: { x: WILD.x + 12, z: WILD.z },
+  car: { x: WILD.x + 20, z: WILD.z + 4 },
+  base: { x: WILD.x + 232, z: WILD.z },
+  summit: { x: WILD.x + 300, z: WILD.z },
+  camp: { x: WILD.x + 440, z: WILD.z + 2 },
+  raft: { x: WILD.x + 524, z: WILD.z },
+  far: { x: WILD.x + 612, z: WILD.z },
+};
+export const ARRIVE = { x: DEN.x - 40, z: DEN.z + 4 }; // where the boys land on the villains' island
+export const FERRY_MS = 20000;
+// Where the raft is: waiting on the shore, crossing the lake, or on the far side.
+export function raftAt(story, nowMs) {
+  const a = WILD_PTS.raft, b = WILD_PTS.far;
+  const st = story ? story.stage : 'flowers';
+  if (st === 'ferry') {
+    const t = Math.min(1, Math.max(0, (nowMs - story.at) / FERRY_MS)), k = t * t * (3 - 2 * t);
+    return { x: a.x + (b.x - a.x) * k, z: a.z, moving: t < 1 };
+  }
+  if (stageIndex(st) > stageIndex('ferry')) return { x: b.x, z: b.z, moving: false };
+  return { x: a.x, z: a.z, moving: false };
+}
+export const LAKE_U = { a: 520, b: 608 };
+
+export function wildHeight(x, z) {
+  const u = wildU(x), v = wildV(z), av = Math.abs(v);
+  let h = 3 + 0.35 * Math.sin(u * 0.05) * Math.cos(v * 0.07) + 0.2 * Math.sin(u * 0.17 + v * 0.11);
+  if (av > 38) h += smooth((av - 38) / 22) * 30;
+  const t = (u - 300) / 42;
+  h += 40 * Math.exp(-t * t);
+  // the lake: deep in the middle, soft shores
+  const lc = (LAKE_U.a + LAKE_U.b) / 2, lh = (LAKE_U.b - LAKE_U.a) / 2;
+  const lu = Math.abs(u - lc) / lh;
+  if (lu < 1.15) h -= 8.5 * smooth(1 - lu / 1.15) * (1 - smooth((av - 36) / 12));
+  return h;
+}
+export const wildWaterDepth = (x, z) => WATER_Y - wildHeight(x, z);
+
+export const groundAt = (x, z) => (inWild(x, z) ? wildHeight(x, z) : inDen(x, z) ? denHeight(x, z) : heightAt(x, z));
+export const waterDepthAt = (x, z) => (inWild(x, z) ? wildWaterDepth(x, z) : inDen(x, z) ? WATER_Y - denHeight(x, z) : waterDepth(x, z));
 
 // Keeps a player inside the part of the world they are in.
 export function clampToWorld(x, z) {
+  if (inWild(x, z)) {
+    return [Math.max(WILD.x - 14, Math.min(WILD.x + WILD.len, x)), Math.max(WILD.z - WILD.half, Math.min(WILD.z + WILD.half, z))];
+  }
   if (inDen(x, z)) {
     const dx = x - DEN.x, dz = z - DEN.z, d = Math.hypot(dx, dz), max = DEN.r + 34;
     if (d > max) return [DEN.x + (dx / d) * max, DEN.z + (dz / d) * max];
@@ -139,11 +187,40 @@ export const ITEMS = [
   { id: 'moon4', kind: 'moonflower', mission: 'moon', x: -56, z: 66 },
   { id: 'moon5', kind: 'moonflower', mission: 'moon', x: -42, z: 54 },
   { id: 'moon6', kind: 'moonflower', mission: 'moon', x: -68, z: 72 },
+
+  // Chapter 2 (only Karan and Hari Om collect these, and only in the right part of the story).
+  { id: 'bag1', kind: 'bag', icon: '🎒', stage: 'captive', x: 6, z: 52 },
+  { id: 'bag2', kind: 'bag', icon: '🔦', stage: 'captive', x: 46, z: 24 },
+  { id: 'bag3', kind: 'bag', icon: '🥫', stage: 'captive', x: 38, z: 56 },
+  { id: 'bag4', kind: 'bag', icon: '💧', stage: 'captive', x: -4, z: 24 },
+  { id: 'bag5', kind: 'bag', icon: '⛺', stage: 'captive', x: 28, z: 8 },
+
+  { id: 'part1', kind: 'part', icon: '🛞', stage: 'car', x: 70, z: 40 },
+  { id: 'part2', kind: 'part', icon: '🛞', stage: 'car', x: -20, z: 20 },
+  { id: 'part3', kind: 'part', icon: '⚙️', stage: 'car', x: 30, z: 84 },
+  { id: 'part4', kind: 'part', icon: '⛽', stage: 'car', x: 96, z: 20 },
+
+  { id: 'fruit1', kind: 'fruit', icon: '🍌', stage: 'jungle', x: WILD.x + 372, z: WILD.z - 14 },
+  { id: 'fruit2', kind: 'fruit', icon: '🥭', stage: 'jungle', x: WILD.x + 395, z: WILD.z + 16 },
+  { id: 'fruit3', kind: 'fruit', icon: '🍌', stage: 'jungle', x: WILD.x + 418, z: WILD.z - 18 },
+  { id: 'fruit4', kind: 'fruit', icon: '🥭', stage: 'jungle', x: WILD.x + 436, z: WILD.z + 20 },
+
+  { id: 'wood1', kind: 'wood', icon: '🪵', stage: 'camp', x: WILD.x + 448, z: WILD.z - 14 },
+  { id: 'wood2', kind: 'wood', icon: '🪵', stage: 'camp', x: WILD.x + 462, z: WILD.z + 12 },
+  { id: 'wood3', kind: 'wood', icon: '🪵', stage: 'camp', x: WILD.x + 430, z: WILD.z + 18 },
+  { id: 'wood4', kind: 'wood', icon: '🪵', stage: 'camp', x: WILD.x + 470, z: WILD.z - 8 },
+
+  { id: 'log1', kind: 'log', icon: '🪵', stage: 'lake', x: WILD.x + 500, z: WILD.z - 16 },
+  { id: 'log2', kind: 'log', icon: '🪵', stage: 'lake', x: WILD.x + 506, z: WILD.z + 18 },
+  { id: 'log3', kind: 'log', icon: '🪵', stage: 'lake', x: WILD.x + 488, z: WILD.z + 2 },
 ];
 export const ITEM_BY_ID = Object.fromEntries(ITEMS.map((i) => [i.id, i]));
 export const NIGHT_KINDS = new Set(['star', 'moonflower']);
 export const itemNeedsNight = (it) => NIGHT_KINDS.has(it.kind);
-export const canCollect = (it, who) => it.kind !== 'moonflower' || isGirl(who);
+export const canCollect = (it, who) => (it.kind === 'moonflower' ? isGirl(who) : it.stage ? !isGirl(who) : true);
+// Chapter 2 items only exist while the story is in their stage.
+export const itemActive = (it, stage) => !it.stage || it.stage === stage;
+export const stageItems = (stage) => ITEMS.filter((i) => i.stage === stage);
 
 export const MISSIONS = {
   kitten: { title: 'The Lost Kitten', icon: '🐱', reward: 25 },
@@ -161,11 +238,25 @@ export function progressOf(world) {
     picnic: { have: have('picnic'), total: total('picnic'), done: !!done.picnic },
     stars: { have: have('stars'), total: total('stars'), done: !!done.stars },
     moon: { have: have('moon'), total: total('moon') },
+    stage: (st) => { const l = stageItems(st); return { have: l.filter((i) => col[i.id]).length, total: l.length }; },
   };
 }
 
 // Story stages: 'flowers' (pick moonflowers) -> 'kidnap' (cutscene) -> 'captive' (girls are on the island)
-export const STORY_STAGES = ['flowers', 'kidnap', 'captive'];
+// Chapter 2: 'captive' (pack the bags) -> 'car' (find car parts) -> 'drive' (drive to the mountain) -> 'climb' (cross the mountain)
+// -> 'jungle' (find fruit) -> 'camp' (firewood) -> 'sleep' (night by the fire) -> 'lake' (raft logs) -> 'ferry' -> 'island'.
+export const STORY_STAGES = ['flowers', 'kidnap', 'captive', 'car', 'drive', 'climb', 'jungle', 'camp', 'sleep', 'lake', 'ferry', 'island'];
+export const stageIndex = (st) => STORY_STAGES.indexOf(st);
+export const girlsCaptive = (st) => stageIndex(st) >= 2;
+export const ITEM_STAGES = ['captive', 'car', 'jungle', 'camp', 'lake'];
+export const STAGE_AFTER = (st) => STORY_STAGES[stageIndex(st) + 1];
+// Where both boys must be together to finish a stage: { pt, r }.
+export const STAGE_GOALS = {
+  drive: { pt: WILD_PTS.base, r: 16 },
+  climb: { pt: WILD_PTS.summit, r: 9 },
+  sleep: { pt: WILD_PTS.camp, r: 9 },
+  lake: { pt: WILD_PTS.raft, r: 7 },
+};
 export const newStory = () => ({ stage: 'flowers', at: 0 });
 
 export function spawnFor(who) {

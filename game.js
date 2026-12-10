@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import {
   NAMES, WHOS, GIRLS, isGirl, EMOTES, COLLECT_RADIUS, WATER_Y, HOME, MISSIONS, ITEMS, KIDNAP_MS, KIDNAP_SPOT,
   groundAt, waterDepthAt, clampToWorld, progressOf, spawnFor, hourAt, isNight, formatHour,
-  itemNeedsNight, canCollect,
+  itemNeedsNight, canCollect, itemActive, stageItems, stageIndex, girlsCaptive, STAGE_GOALS, WILD_PTS, raftAt, inWild, wildWaterDepth,
 } from './shared.js';
 import { makeAvatar, animateAvatar, showEmote } from './avatar.js';
 import { buildWorld } from './world.js';
@@ -69,6 +69,61 @@ let lastStage = null;
 const nowSync = () => Date.now() + game.offset;
 const others = () => WHOS.filter((w) => w !== me.who);
 const stageOf = () => (worldState.story && worldState.story.stage) || 'flowers';
+
+// ------------------------------------------------------------------ the car (chapter 2)
+const carSt = { has: false, init: false, x: 0, z: 0, ry: 0, speed: 0, seats: [null, null] };
+let seat = -1; // my seat in the car: 0 = driver, 1 = passenger, -1 = not in the car
+const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+function seatPos(i) {
+  const lx = i === 0 ? 0.45 : -0.45, lz = 0.25, c = Math.cos(carSt.ry), s = Math.sin(carSt.ry);
+  return { x: carSt.x + lx * c + lz * s, z: carSt.z - lx * s + lz * c };
+}
+function setCar(c) {
+  const was = seat;
+  if (!c) { carSt.has = false; carSt.init = false; seat = -1; updateCarButton(); return; }
+  carSt.has = true;
+  carSt.seats = c.seats.slice();
+  seat = me.who ? carSt.seats.indexOf(me.who) : -1;
+  carSt.tx = c.x; carSt.tz = c.z; carSt.tr = c.ry;
+  if (!carSt.init) { carSt.x = c.x; carSt.z = c.z; carSt.ry = c.ry; carSt.speed = 0; }
+  carSt.init = true;
+  if (was >= 0 && seat < 0) {
+    const out = { x: carSt.x + Math.cos(carSt.ry) * 2.6, z: carSt.z - Math.sin(carSt.ry) * 2.6 };
+    me.x = out.x; me.z = out.z; me.y = groundAt(out.x, out.z); me.vy = 0; me.grounded = true;
+  }
+  if (seat >= 0 && was < 0) { me.sitting = false; toast(seat === 0 ? '🚗 You are driving! Joystick up = go, left/right = steer.' : '🚗 You are the passenger. Enjoy the ride!'); }
+  updateCarButton();
+}
+function updateCarButton() {
+  const b = $('btnCar');
+  if (!carSt.has || isGirl(me.who || 'karan') || !me.who) { b.classList.add('hidden'); return; }
+  const near = Math.hypot(me.x - carSt.x, me.z - carSt.z) < 7;
+  const show = seat >= 0 || near;
+  b.classList.toggle('hidden', !show);
+  b.classList.toggle('out', seat >= 0);
+  b.textContent = seat >= 0 ? '🚪' : '🚗';
+}
+$('btnCar').addEventListener('click', () => {
+  net.send({ t: seat >= 0 ? 'car_leave' : 'car_enter' });
+});
+function driveCar(dt) {
+  const k = input.keys;
+  let throttle = -input.jy + (k.has('w') || k.has('arrowup') ? 1 : 0) - (k.has('s') || k.has('arrowdown') ? 1 : 0);
+  let steer = input.jx + (k.has('d') || k.has('arrowright') ? 1 : 0) - (k.has('a') || k.has('arrowleft') ? 1 : 0);
+  if (uiOpen) { throttle = 0; steer = 0; }
+  throttle = Math.max(-1, Math.min(1, throttle)); steer = Math.max(-1, Math.min(1, steer));
+  let sp = carSt.speed;
+  if (Math.abs(throttle) > 0.1) sp += throttle * 13 * dt; else sp -= Math.sign(sp) * Math.min(Math.abs(sp), 7 * dt);
+  sp = Math.max(-5, Math.min(15, sp));
+  carSt.ry -= steer * Math.min(1, Math.abs(sp) / 4) * 1.5 * dt * (sp >= 0 ? 1 : -1);
+  let nx = carSt.x + Math.sin(carSt.ry) * sp * dt, nz = carSt.z + Math.cos(carSt.ry) * sp * dt;
+  const rise = groundAt(nx, nz) - groundAt(carSt.x, carSt.z), run = Math.hypot(nx - carSt.x, nz - carSt.z) || 1;
+  if (rise > run * 0.5 || waterDepthAt(nx, nz) > 0.2) { sp = 0; nx = carSt.x; nz = carSt.z; }
+  const [cx, cz] = collide(nx, nz, 1.6);
+  if (Math.hypot(cx - nx, cz - nz) > 0.05) sp *= 0.4;
+  [nx, nz] = clampToWorld(cx, cz);
+  carSt.x = nx; carSt.z = nz; carSt.speed = sp;
+}
 
 // ------------------------------------------------------------------ voice
 const voice = new Voice((bytes) => net.sendBin(bytes));
@@ -156,9 +211,8 @@ function renderMissions() {
   } else if (st === 'kidnap') {
     rows.push('<div class="mission"><b>🚨 Something is happening…</b><span>Watch!</span></div>');
   } else {
-    rows.push(`<div class="mission"><b>${girl ? '🔒 Locked in a cell' : '🚨 Rescue Ishu and Jay Lakshmi!'}</b><span>${girl
-      ? 'You are on Hemant and Vishal\'s island. Tap 🎤 and talk to Karan and Hari Om. They are coming for you!'
-      : 'They are on an island far away. Next chapter: pack your bags, build a car and go after them. Keep 🎤 on!'}</span></div>`);
+    const o = objective(st, p, girl);
+    rows.push(`<div class="mission"><b>${o.title}</b><span>${o.text}</span>${o.bar ? bar(o.bar[0], o.bar[1]) : ''}</div>`);
   }
   row('kitten', p.kitten.found ? 'Bring the kitten home, together!' : 'A little meow is coming from the flower garden…');
   row('picnic', p.picnic.have === p.picnic.total ? 'Meet at the lake to set up the picnic!' : `Collect fruits, flowers and snacks ${p.picnic.have}/${p.picnic.total}`, bar(p.picnic.have, p.picnic.total));
@@ -166,6 +220,26 @@ function renderMissions() {
   const collapsed = $('missions').dataset.c === '1';
   $('missions').innerHTML = `<h4 id="mHead"><span>Our adventures</span><span>${collapsed ? '▸' : '▾'}</span></h4>${collapsed ? '' : rows.join('')}`;
   $('mHead').onclick = () => { $('missions').dataset.c = collapsed ? '0' : '1'; renderMissions(); };
+}
+
+// What the players should do right now (chapter 2).
+function objective(st, p, girl) {
+  const sp = (s2) => p.stage(s2);
+  const boysText = {
+    captive: { title: '🎒 Pack your bags', text: 'Find 5 things for the trip, they glow around the village.', bar: sp('captive') },
+    car: { title: '🔧 Build the car', text: 'Find 4 car parts (wheels, engine, fuel) around the land.', bar: sp('car') },
+    drive: { title: '🚗 Drive to the mountain', text: 'Both of you press the 🚗 button next to the car. Joystick up = go. Drive along the road to the mountain base.' },
+    climb: { title: '⛰️ Climb the mountain', text: 'The car cannot go up. Walk together to the flag on the top.' },
+    jungle: { title: '🌴 Cross the jungle', text: 'Find 4 fruits for the journey. Watch the animals!', bar: sp('jungle') },
+    camp: { title: '🔥 Make a camp', text: 'Collect 4 pieces of firewood.', bar: sp('camp') },
+    sleep: { title: '🏕️ Rest by the fire', text: 'Both of you go to the campfire and rest until morning.' },
+    lake: { title: '🛶 Cross the lake', text: sp('lake').have < sp('lake').total ? 'Collect 3 logs to build a raft.' : 'The raft is ready! Both of you stand on it.', bar: sp('lake').have < sp('lake').total ? sp('lake') : null },
+    ferry: { title: '🛶 Crossing the lake…', text: 'Hold on tight!' },
+    island: { title: '🏝️ The villains\' island', text: 'You made it! Chapter 2 is complete. Next chapter: the guards and the rescue (coming soon).' },
+  };
+  if (!girl) return boysText[st] || boysText.captive;
+  const near = boysText[st] || boysText.captive;
+  return { title: '🔒 Locked in a cell', text: `You are on Hemant and Vishal's island. Talk to the boys with 🎤! They are coming. Right now: ${near.title.replace(/^\S+\s/, '')}.` };
 }
 
 function setHearts(n) {
@@ -234,6 +308,7 @@ const net = new Net({
 
 function applyWorld(w, silent) {
   worldState = w;
+  setCar(w.car || null);
   world.applyState(w, silent);
   setHearts(w.hearts || 0);
   renderMissions();
@@ -303,9 +378,12 @@ function onMessage(m) {
       cam.yaw = me.ry + Math.PI; cam.ready = false;
       $('fade').classList.remove('on');
       break;
+    case 'car':
+      setCar(m.car);
+      break;
     case 'clock':
       game.clock = m.clock; game.offset = m.serverNow - Date.now();
-      toast(`${NAMES[m.by] || 'Someone'} changed the time ${isNight(hourAt(nowSync(), game.clock)) ? '🌙' : '☀️'}`);
+      if (m.by) toast(`${NAMES[m.by] || 'Someone'} changed the time ${isNight(hourAt(nowSync(), game.clock)) ? '🌙' : '☀️'}`);
       break;
     case 'story':
       worldState.story = m.story;
@@ -320,9 +398,11 @@ function onMessage(m) {
       break;
     }
     case 'collected': {
-      const kind = m.id === 'kitten' ? 'kitten' : ITEMS.find((i) => i.id === m.id)?.kind;
+      const itm = ITEMS.find((i) => i.id === m.id);
+      const kind = m.id === 'kitten' ? 'kitten' : itm?.kind;
       const msgs = { kitten: 'found the kitten! 🐱', apple: 'picked an apple 🍎', flower: 'picked a flower 🌸', snack: 'found a snack 🧁', star: 'caught a star ⭐', moonflower: 'picked a moonflower 🌙' };
-      if (kind) toast(`${m.who === me.who ? 'You' : NAMES[m.who]} ${msgs[kind]}`);
+      const what = msgs[kind] || (itm && itm.icon ? `found ${itm.icon}` : null);
+      if (what) toast(`${m.who === me.who ? 'You' : NAMES[m.who]} ${what}`);
       break;
     }
     case 'world':
@@ -426,6 +506,42 @@ $('cineSkip').addEventListener('click', () => endCutscene(false));
 $('pipClose').addEventListener('click', () => endCutscene(false));
 
 // called when the story stage may have changed
+const STAGE_TOAST = {
+  car: ['🎒 Bags are packed! Now find the car parts 🔧', 'The boys packed their bags. They are building a car!'],
+  jungle: ['⛰️ You crossed the mountain! Find fruits in the jungle 🌴', 'The boys crossed the mountain!'],
+  camp: ['🌙 It is getting dark. Collect firewood for the camp 🔥', 'The boys are in the jungle…'],
+  sleep: ['🔥 Camp is ready. Both go to the campfire 🏕️', 'The boys are making a camp.'],
+  lake: ['☀️ Good morning! Build a raft at the lake 🛶', 'A new morning. The boys reached the lake.'],
+  ferry: ['🛶 The raft is moving!', 'The boys are crossing the lake on a raft!'],
+};
+function chapter2Stage(next, join, prev) {
+  const st = next.stage, girl = isGirl(me.who);
+  if (st === 'drive') {
+    if (!join) {
+      showChapter('Chapter 2: The Journey', girl
+        ? 'The car is ready! Karan and Hari Om are driving towards the mountains to find you. Cheer for them with 🎤!'
+        : 'The car is ready!\n\nBoth of you tap the 🚗 button next to the car. The first one drives (joystick up = go, left/right = steer), the other is the passenger.\n\nDrive along the road to the mountain base.');
+    } else toast(girl ? 'The boys are driving to the mountain 🚗' : '🚗 Drive the car to the mountain base');
+    return;
+  }
+  if (st === 'climb') { toast(girl ? 'The boys parked at the mountain and are climbing ⛰️' : '⛰️ The car cannot climb. Walk together up to the flag!'); return; }
+  if (st === 'sleep' && next.sleeping) {
+    toast('💤 Resting by the fire…', true);
+    if (!girl) { $('fade').classList.remove('hidden'); void $('fade').offsetWidth; $('fade').classList.add('on'); setTimeout(() => $('fade').classList.remove('on'), 5500); }
+    return;
+  }
+  if (st === 'island') {
+    $('fade').classList.remove('on');
+    if (!join) showChapter('Chapter 2 complete!', girl
+      ? 'The boys crossed the lake and landed on the island! Stay quiet and keep talking to them with 🎤.\n\n(Next chapter: the guards and your rescue.)'
+      : 'You crossed the lake and landed on Hemant and Vishal\'s island!\n\nThe girls are somewhere on this island. Next chapter (coming soon): guards, knives, and the rescue!');
+    else toast('🏝️ The boys are on the villains\' island');
+    return;
+  }
+  const t = STAGE_TOAST[st];
+  if (t) toast(girl ? t[1] : t[0], !girl);
+}
+
 function setStory(next, serverNow, opts) {
   if (!next) return;
   if (opts.reset) {
@@ -438,9 +554,10 @@ function setStory(next, serverNow, opts) {
     toast('↺ Chapter 1 restarted. The moonflowers bloom again 🌙');
     return;
   }
-  if (next.stage === lastStage) return;
+  const key = next.stage + (next.sleeping ? '*' : '');
+  if (key === lastStage) return;
   const prev = lastStage;
-  lastStage = next.stage;
+  lastStage = key;
   const join = !!opts.join;
   if (next.stage === 'kidnap') {
     const now = serverNow !== undefined ? serverNow : nowSync();
@@ -454,12 +571,14 @@ function setStory(next, serverNow, opts) {
       const girl = isGirl(me.who);
       showChapter(girl ? 'Chapter 1: The Moonflower Night' : 'Chapter 1: The Moonflower Night',
         girl
-          ? 'Hemant and Vishal flew you to their island and locked you in a cell.\n\nTap 🎤 and talk to Karan and Hari Om. They are coming to rescue you!\n\n(Next chapters: the rescue adventure.)'
-          : 'Hemant and Vishal took Ishu and Jay Lakshmi to their island far away.\n\nCheck your phone 📱 and keep 🎤 on. Talk to the girls, they are locked in a cell!\n\nNext chapter (coming soon): pack your bags, build a car, climb the mountain, cross the jungle and the lake, and rescue them.');
+          ? 'Hemant and Vishal flew you to their island and locked you in a cell.\n\nTap 🎤 and talk to Karan and Hari Om. They are coming to rescue you!'
+          : 'Hemant and Vishal took Ishu and Jay Lakshmi to their island far away.\n\nCheck your phone 📱 and keep 🎤 on. Talk to the girls, they are locked in a cell!\n\nChapter 2 begins: find 5 things for your bags 🎒, build a car, cross the mountain, the jungle and the lake!');
     } else if (join) {
       toast(isGirl(me.who) ? '🔒 You are locked in the cell. Talk to your friends with 🎤' : '🚨 Ishu and Jay Lakshmi are captives. Check your phone 📱');
       phoneRefresh(false);
     }
+  } else if (stageIndex(next.stage) > stageIndex('captive')) {
+    chapter2Stage(next, join, prev);
   } else if (next.stage === 'flowers') {
     phoneRefresh();
     if (join && isGirl(me.who)) toast('🌙 Moonflowers bloom at night in the garden');
@@ -564,6 +683,19 @@ $('btnTime').addEventListener('click', () => {
   net.send({ t: 'settime', hour: night ? 9 : 21 });
   $('menu').classList.add('hidden'); uiOpen = anyUiOpen();
 });
+let ch2Armed = 0;
+$('btnCh2').addEventListener('click', () => {
+  if (stageIndex(stageOf()) < 2) { toast('Chapter 2 starts after the kidnapping'); return; }
+  if (!ch2Armed) {
+    $('btnCh2').textContent = 'Tap again to restart chapter 2';
+    ch2Armed = setTimeout(() => { ch2Armed = 0; $('btnCh2').textContent = '🎒 Restart chapter 2 (bags)'; }, 3500);
+    return;
+  }
+  clearTimeout(ch2Armed); ch2Armed = 0;
+  $('btnCh2').textContent = '🎒 Restart chapter 2 (bags)';
+  net.send({ t: 'story_ch2' });
+  $('menu').classList.add('hidden'); uiOpen = anyUiOpen();
+});
 let resetArmed = 0;
 $('btnStoryReset').addEventListener('click', () => {
   if (!resetArmed) {
@@ -597,8 +729,13 @@ $('btnHint').addEventListener('click', () => {
     const t = nearest(left); world.showBeacon(t.x, t.z); toast('A moonflower is glowing over there 🌙');
     return;
   }
-  if (st === 'captive') {
-    toast(isGirl(me.who) ? '🔒 Talk to Karan and Hari Om with 🎤. They are coming!' : '🚨 Check your phone 📱 and talk to the girls with 🎤');
+  if (girlsCaptive(st)) {
+    if (isGirl(me.who)) { toast('🔒 Talk to Karan and Hari Om with 🎤. They are coming!'); return; }
+    const left = stageItems(st).filter((i) => !worldState.collected[i.id]);
+    if (left.length) { const t = nearest(left); world.showBeacon(t.x, t.z); toast('Follow the glow ✨'); return; }
+    const goal = STAGE_GOALS[st];
+    if (goal) { world.showBeacon(goal.pt.x, goal.pt.z); toast('Go there together ✨'); return; }
+    toast('Keep going, you are doing great 💪');
     return;
   }
   if (!p.kitten.done) {
@@ -695,8 +832,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) net.
 window.addEventListener('online', () => net.nudge());
 
 // ------------------------------------------------------------------ movement
-function collide(x, z) {
-  const R = 0.35;
+function collide(x, z, R = 0.35) {
   for (const c of world.colliders) {
     if (c.r !== undefined) {
       const dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz), min = c.r + R;
@@ -713,6 +849,21 @@ function collide(x, z) {
 }
 
 function stepPlayer(dt) {
+  if (seat >= 0) {
+    if (seat === 0) driveCar(dt);
+    const sp = seatPos(seat);
+    me.x = sp.x; me.z = sp.z; me.y = groundAt(carSt.x, carSt.z) + 0.3; me.ry = carSt.ry; me.vy = 0; me.grounded = true; me.swimming = false;
+    me.anim = 'sit';
+    input.jump = false;
+    return;
+  }
+  if (stageOf() === 'ferry' && !isGirl(me.who)) {
+    const r = raftAt(worldState.story, nowSync());
+    me.x = r.x + (me.who === 'karan' ? -0.6 : 0.6); me.z = r.z + (me.who === 'karan' ? -0.9 : 0.9); me.y = WATER_Y + 0.55; me.ry = Math.PI / 2; me.vy = 0; me.grounded = true; me.swimming = false;
+    me.anim = 'sit';
+    input.jump = false;
+    return;
+  }
   const frozen = !!(cutscene && cutscene.mode === 'full');
   let ix = input.jx, iz = -input.jy;
   if (!uiOpen && !frozen) {
@@ -745,7 +896,8 @@ function stepPlayer(dt) {
     // slope limit: very steep rock faces block you, gentle slopes are fine
     const rise = groundAt(nx, nz) - groundAt(me.x, me.z);
     const run = Math.hypot(nx - me.x, nz - me.z);
-    const climbable = !me.grounded || rise <= run * 1.15 + 0.05;
+    const deepWild = inWild(nx, nz) && wildWaterDepth(nx, nz) > 1.2;
+    const climbable = (!me.grounded || rise <= run * 1.15 + 0.05) && !deepWild;
     if (climbable) { me.x = nx; me.z = nz; }
     [me.x, me.z] = clampToWorld(me.x, me.z);
     const target = Math.atan2(dx, dz);
@@ -783,6 +935,7 @@ function tryCollect(hour) {
     if (it.kind === 'kitten' || worldState.collected[it.id]) continue;
     if (itemNeedsNight(it) && !isNight(hour)) continue;
     if (!canCollect(it, me.who)) continue;
+    if (!itemActive(it, stageOf())) continue;
     if (it.kind === 'moonflower' && stageOf() !== 'flowers') continue;
     near.push(it);
   }
@@ -796,7 +949,7 @@ function tryCollect(hour) {
 
 // ------------------------------------------------------------------ main loop
 const clockEl = $('clock');
-let sendT = 0, lastSent = '', hudT = 0, peerT = 0, last = performance.now();
+let carSendT = 0, sendT = 0, lastSent = '', hudT = 0, peerT = 0, last = performance.now();
 const tmpV = new THREE.Vector3();
 const lookV = new THREE.Vector3();
 const pipView = $('pipView');
@@ -827,10 +980,33 @@ function frame(nowMs) {
     }
   }
 
+  if (seat === 0) {
+    carSendT += dt;
+    if (carSendT > 0.1) { carSendT = 0; net.send({ t: 'car', x: +carSt.x.toFixed(2), z: +carSt.z.toFixed(2), ry: +carSt.ry.toFixed(3) }); }
+  }
+  {
+    const cs = world.wild.carState;
+    if (carSt.has && seat !== 0 && carSt.init) {
+      const k2 = Math.min(1, dt * 10), ox = carSt.x, oz = carSt.z;
+      if (Math.hypot(carSt.tx - carSt.x, carSt.tz - carSt.z) > 40) { carSt.x = carSt.tx; carSt.z = carSt.tz; }
+      carSt.x += (carSt.tx - carSt.x) * k2; carSt.z += (carSt.tz - carSt.z) * k2;
+      carSt.ry += angDiff(carSt.tr, carSt.ry) * k2;
+      carSt.speed = Math.hypot(carSt.x - ox, carSt.z - oz) / Math.max(dt, 0.001);
+    }
+    cs.x = carSt.x; cs.z = carSt.z; cs.ry = carSt.ry; cs.speed = carSt.speed;
+    if (seat >= 0 && camId === null) cam.yaw += angDiff(carSt.ry + Math.PI, cam.yaw) * Math.min(1, dt * 1.8);
+  }
   for (const w of WHOS) {
     const p = peers[w];
     if (!p || !p.has) continue;
     const k = Math.min(1, dt * 9), r = p.avatar.root;
+    const pseat = carSt.has ? carSt.seats.indexOf(w) : -1;
+    if (pseat >= 0) {
+      const sp = seatPos(pseat);
+      r.position.set(sp.x, groundAt(carSt.x, carSt.z) + 0.3, sp.z); r.rotation.y = carSt.ry;
+      animateAvatar(p.avatar, 'sit', dt);
+      continue;
+    }
     r.position.x += (p.tx - r.position.x) * k;
     r.position.y += (p.ty - r.position.y) * k;
     r.position.z += (p.tz - r.position.z) * k;
@@ -859,7 +1035,7 @@ function frame(nowMs) {
   const players = {};
   if (me.who) players[me.who] = { x: me.x, z: me.z, ry: me.ry };
   for (const w of WHOS) { const p = peers[w]; if (p && p.avatar.root.visible) players[w] = { x: p.avatar.root.position.x, z: p.avatar.root.position.z, ry: p.avatar.root.rotation.y }; }
-  world.update(dt, hour, focus, players);
+  world.update(dt, hour, focus, players, nowSync());
 
   renderer.render(scene, camera);
 
@@ -894,8 +1070,9 @@ function frame(nowMs) {
   peerT += dt;
   if (peerT > 0.2) { peerT = 0; renderPeers(); }
   hudT += dt;
-  if (hudT > 0.5) {
+  if (hudT > 0.3) {
     hudT = 0;
+    updateCarButton();
     const night = isNight(hour);
     clockEl.textContent = `${night ? '🌙' : '☀️'} ${formatHour(hour)}`;
     $('btnTime').textContent = night ? '☀️ Make it day' : '🌙 Make it night';
@@ -905,7 +1082,7 @@ requestAnimationFrame(frame);
 
 // Small hooks so the automatic tests can look at the game from outside.
 window.__kiw = {
-  me, peers, game, world, story, voice, cam, camera, scene,
+  me, peers, game, world, story, voice, cam, camera, scene, carSt, input, carSeat: () => seat,
   get worldState() { return worldState; },
   get cutscene() { return cutscene; },
   beginCutscene,

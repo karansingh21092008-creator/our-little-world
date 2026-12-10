@@ -230,7 +230,7 @@ async function main() {
   console.log('Story: moonflowers, kidnapping, captive girls, reset (night server)');
   const nightDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiw-test-night-'));
   const NPORT = PORT + 1;
-  server = await startServer(NPORT, nightDir, { START_HOUR: '22', KIDNAP_MS: '700' });
+  server = await startServer(NPORT, nightDir, { START_HOUR: '22', KIDNAP_MS: '700', SLEEP_MS: '600', FERRY_MS: '700' });
   const sK = await client(NPORT); sK.send({ t: 'create', who: 'karan' });
   const sKj = await sK.wait((m) => m.t === 'joined');
   const nightCode = sKj.code;
@@ -266,6 +266,68 @@ async function main() {
   const iBack = await sI2.wait((m) => m.t === 'joined');
   check(iBack.spawn && S.inDen(iBack.spawn.x, iBack.spawn.z), 'A captive girl who reconnects is still on the island');
   check(iBack.world.story.stage === 'captive', 'and the story stage is remembered');
+
+
+  // ---- Chapter 2: the journey (only the boys can do it)
+  console.log('Night server: chapter 2');
+  const stageItemsDo = async (c1, c2, stage) => {
+    let n = 0;
+    for (const it of S.stageItems(stage)) {
+      const c = n++ % 2 ? c2 : c1;
+      c.send(pos(it.x, it.z));
+      await sleep(40);
+      c.send({ t: 'collect', id: it.id });
+      await sleep(50);
+    }
+  };
+  sI2.send(pos(S.ITEM_BY_ID.bag1.x, S.ITEM_BY_ID.bag1.z)); sI2.send({ t: 'collect', id: 'bag1' });
+  await sleep(200);
+  check(!sK.msgs.some((m) => m.t === 'collected' && m.id === 'bag1'), 'The girls cannot pick up the boys\' bag items');
+  await stageItemsDo(sK, sH, 'captive');
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'car', 3000)), 'Five bag items move the story to building the car');
+  await stageItemsDo(sK, sH, 'car');
+  const drv = await sK.wait((m) => m.t === 'story' && m.story.stage === 'drive', 3000);
+  check(drv.story.stage === 'drive', 'Four car parts finish the car and start the drive');
+  const tpK = await sK.wait((m) => m.t === 'teleport' && S.inWild(m.x, m.z), 2000);
+  const tpH = await sH.wait((m) => m.t === 'teleport' && S.inWild(m.x, m.z), 2000);
+  check(!!tpK && !!tpH, 'Karan and Hari Om arrive in the wild lands');
+  const carMsg = await sK.wait((m) => m.t === 'world' && m.world.car, 2000);
+  check(!!carMsg.world.car && carMsg.world.car.seats.every((x) => x === null), 'The car is parked and empty');
+  sK.send(pos(S.WILD_PTS.car.x - 3, S.WILD_PTS.car.z)); sH.send(pos(S.WILD_PTS.car.x - 3, S.WILD_PTS.car.z + 2));
+  await sleep(100);
+  sK.send({ t: 'car_enter' }); await sleep(60); sH.send({ t: 'car_enter' }); await sleep(60);
+  sI2.send({ t: 'car_enter' }); await sleep(60);
+  const full = await sH.wait((m) => m.t === 'car' && m.car.seats[0] === 'karan' && m.car.seats[1] === 'hariom', 2000);
+  check(!!full, 'Karan drives and Hari Om is the passenger');
+  sK.send({ t: 'car', x: S.WILD_PTS.base.x, z: S.WILD_PTS.base.z, ry: 1.5 });
+  const moved = await sH.wait((m) => m.t === 'car' && Math.abs(m.car.x - S.WILD_PTS.base.x) < 0.1, 2000);
+  check(!!moved, 'The driver\'s car position reaches the passenger');
+  sK.send(pos(S.WILD_PTS.base.x, S.WILD_PTS.base.z)); sH.send(pos(S.WILD_PTS.base.x + 1, S.WILD_PTS.base.z));
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'climb', 3000)), 'Both boys at the mountain base start the climb');
+  sK.send({ t: 'car_leave' }); await sleep(60);
+  sK.send(pos(S.WILD_PTS.summit.x, S.WILD_PTS.summit.z)); sH.send(pos(S.WILD_PTS.summit.x + 1, S.WILD_PTS.summit.z));
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'jungle', 3000)), 'Both boys on the summit enter the jungle');
+  await stageItemsDo(sK, sH, 'jungle');
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'camp', 3000)), 'Four fruits lead to making camp');
+  await stageItemsDo(sK, sH, 'camp');
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'sleep' && !m.story.sleeping, 3000)), 'Firewood leads to the campfire');
+  sK.send(pos(S.WILD_PTS.camp.x, S.WILD_PTS.camp.z)); sH.send(pos(S.WILD_PTS.camp.x + 2, S.WILD_PTS.camp.z));
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'sleep' && m.story.sleeping, 3000)), 'Both boys at the fire go to sleep');
+  const night = await sK.wait((m) => m.t === 'clock' && m.clock.startHour === 21, 2000);
+  check(!!night, 'The night passes by the fire');
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'lake', 3000)), 'Morning comes and the lake is next');
+  check(!!(await sK.wait((m) => m.t === 'clock' && m.clock.startHour === 6, 2000)), 'It is morning');
+  await stageItemsDo(sK, sH, 'lake');
+  sK.send(pos(S.WILD_PTS.raft.x, S.WILD_PTS.raft.z)); sH.send(pos(S.WILD_PTS.raft.x + 1, S.WILD_PTS.raft.z));
+  const fer = await sK.wait((m) => m.t === 'story' && m.story.stage === 'ferry', 3000);
+  check(fer.story.stage === 'ferry', 'Three logs and both boys on the raft start the crossing');
+  const arr = await sK.wait((m) => m.t === 'teleport' && S.inDen(m.x, m.z), 3000);
+  check(!!arr && !!(await sH.wait((m) => m.t === 'story' && m.story.stage === 'island', 2000)), 'The boys land on the villains\' island');
+  sK.send({ t: 'story_ch2' });
+  const ch2again = await sK.wait((m) => m.t === 'story' && m.story.stage === 'captive' && m.serverNow > fer.serverNow, 3000);
+  check(!!ch2again, 'Chapter 2 can be restarted');
+  const wch = await sK.wait((m) => m.t === 'world' && S.progressOf(m.world).stage('captive').have === 0 && !m.world.car && S.progressOf(m.world).stage('lake').have === 0, 3000);
+  check(!!wch, 'Chapter 2 items and the car are reset');
 
   // Moonflowers cannot be re-collected, reset restores the chapter.
   sK.send({ t: 'story_reset' });

@@ -190,3 +190,7 @@ input { font: inherit; }
   #pip { width: min(330px, 50vw); }
   #pipCap { min-height: 2.2em; font-size: 11px; }
 }
+
+#btnCar { background: #ffe9a8; }
+#btnCar.out { background: #ffd0d0; }
+#drive { position: absolute; left: 50%; bottom: calc(16px + var(--sab)); transform: translateX(-50%); background: var(--glass); border-radius: 14px; padding: 6px 12px; font-size: 12px; font-weight: 700; pointer-events: none; }
