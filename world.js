@@ -4,7 +4,7 @@ import {
   WORLD_HALF, WATER_Y, LAKE, ISLAND, HOME, CAFE, PICNIC, GARDEN, CHERRY, LAVENDER, PINK_VALLEY,
   ITEMS, heightAt, progressOf, isNight, DEN, CELL, DEN_MOUNTAIN, groundAt, denHeight, NIGHT_KINDS, stageIndex,
 } from './shared.js';
-import { buildWild, makeChapterItem } from './wild.js';
+import { buildWild, makeChapterItem, detailTexture } from './wild.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
@@ -227,6 +227,11 @@ export function buildWorld(scene) {
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xfff2d6, 2.4);
   scene.add(sun, sun.target);
+  sun.castShadow = false; // switched on by the High graphics setting
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -42; sun.shadow.camera.right = 42; sun.shadow.camera.top = 42; sun.shadow.camera.bottom = -42;
+  sun.shadow.camera.near = 20; sun.shadow.camera.far = 260;
+  sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.05; sun.shadow.radius = 2;
 
   // ---- sun, moon, stars
   const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(14, 16, 12), new THREE.MeshBasicMaterial({ color: 0xfff1a8, fog: false }));
@@ -263,7 +268,9 @@ export function buildWorld(scene) {
   }
   tgeo.setAttribute('color', new THREE.BufferAttribute(tcol, 3));
   tgeo.computeVertexNormals();
-  scene.add(new THREE.Mesh(tgeo, new THREE.MeshLambertMaterial({ vertexColors: true })));
+  const terrainMesh = new THREE.Mesh(tgeo, new THREE.MeshLambertMaterial({ vertexColors: true, map: detailTexture(SIZE / 5, SIZE / 5) }));
+  terrainMesh.receiveShadow = true;
+  scene.add(terrainMesh);
 
   // ---- lake
   const water = new THREE.Mesh(
@@ -506,7 +513,8 @@ export function buildWorld(scene) {
     }
     igeo.setAttribute('color', new THREE.BufferAttribute(icol, 3));
     igeo.computeVertexNormals();
-    const island = new THREE.Mesh(igeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    const island = new THREE.Mesh(igeo, new THREE.MeshLambertMaterial({ vertexColors: true, map: detailTexture(24, 24) }));
+    island.receiveShadow = true;
     island.position.set(DEN.x, 0, DEN.z);
     scene.add(island);
 
@@ -782,7 +790,12 @@ export function buildWorld(scene) {
   };
   const wild = buildWild(scene);
   for (const c of wild.colliders) colliders.push(c);
-  const api = { colliders, night: 0, state, wild, setGate };
+  // things in the world that throw shadows (the ground and the sky do not)
+  scene.traverse((o) => {
+    if (o.isMesh && !o.receiveShadow && !o.castShadow && !o.isSprite && o.material && !o.material.transparent && o.material.fog !== false && (o.material.isMeshLambertMaterial || o.material.isMeshStandardMaterial)) o.castShadow = true;
+  });
+  const setShadows = (on) => { sun.castShadow = !!on; };
+  const api = { colliders, night: 0, state, wild, setGate, setShadows };
 
   api.update = function update(dt, hour, focus, players, serverNow = Date.now()) {
     t += dt;

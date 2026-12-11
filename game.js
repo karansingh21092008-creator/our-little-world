@@ -29,13 +29,19 @@ try {
   document.querySelector('#lobby .card').insertAdjacentHTML('beforeend', '<p class="msg">Your browser could not start 3D graphics. Please try Chrome or Safari.</p>');
   throw e;
 }
-let quality = store.get('kiw-quality') || (isTouch ? 'low' : 'high');
+let shadowHook = null;
+let quality = store.get('kiw-quality2') || 'high';
 function applyQuality() {
   const dpr = window.devicePixelRatio || 1;
-  renderer.setPixelRatio(quality === 'high' ? Math.min(dpr, 2) : Math.min(dpr, 1.25));
+  renderer.setPixelRatio(quality === 'high' ? Math.min(dpr, isTouch ? 1.75 : 2) : Math.min(dpr, 1.25));
+  if (shadowHook) shadowHook(quality === 'high');
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   $('btnQuality').textContent = `Graphics: ${quality === 'high' ? 'High' : 'Battery saver'}`;
 }
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 900);
 const pipCam = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 900);
@@ -49,6 +55,8 @@ window.addEventListener('orientationchange', () => setTimeout(onResize, 250));
 onResize();
 
 const world = buildWorld(scene);
+shadowHook = world.setShadows;
+world.setShadows(quality === 'high');
 const story = createStory(scene);
 
 // ------------------------------------------------------------------ game state
@@ -872,7 +880,7 @@ $('chatForm').addEventListener('submit', (ev) => {
 $('btnMenu').addEventListener('click', () => { $('menu').classList.remove('hidden'); uiOpen = true; });
 $('btnCloseMenu').addEventListener('click', () => { $('menu').classList.add('hidden'); uiOpen = anyUiOpen(); });
 $('btnLeave').addEventListener('click', () => { store.del('kiw-session'); leaveToLobby(''); });
-$('btnQuality').addEventListener('click', () => { quality = quality === 'high' ? 'low' : 'high'; store.set('kiw-quality', quality); applyQuality(); });
+$('btnQuality').addEventListener('click', () => { quality = quality === 'high' ? 'low' : 'high'; store.set('kiw-quality2', quality); fpsT = 0; applyQuality(); });
 $('btnTime').addEventListener('click', () => {
   const night = isNight(hourAt(nowSync(), game.clock));
   net.send({ t: 'settime', hour: night ? 9 : 21 });
@@ -1171,8 +1179,24 @@ const tmpV = new THREE.Vector3();
 const lookV = new THREE.Vector3();
 const pipView = $('pipView');
 
+// If the phone cannot keep up on High graphics, switch to Battery saver by itself.
+let fpsT = 0, fpsN = 0;
+function watchFps(rawDt) {
+  if (quality !== 'high' || document.hidden) { fpsT = 0; fpsN = 0; return; }
+  fpsT += rawDt; fpsN++;
+  if (fpsT >= 6) {
+    const fps = fpsN / fpsT;
+    fpsT = 0; fpsN = 0;
+    if (fps < 22 && game.inGame) {
+      quality = 'low'; store.set('kiw-quality2', 'low'); applyQuality();
+      toast('Switched to Battery saver graphics so the game stays smooth. You can change it in the menu.', true);
+    }
+  }
+}
+
 function frame(nowMs) {
   requestAnimationFrame(frame);
+  watchFps(Math.min(1, (nowMs - last) / 1000));
   const dt = Math.min(0.05, (nowMs - last) / 1000);
   last = nowMs;
 
@@ -1242,7 +1266,7 @@ function frame(nowMs) {
     focus.copy(story.camera.look);
     cam.ready = false;
   } else {
-    focus.set(me.x, me.y + 1.3, me.z);
+    focus.set(me.x, me.y + 1.45, me.z);
     const cp = Math.cos(cam.pitch);
     tmpV.set(focus.x + Math.sin(cam.yaw) * cp * cam.dist, focus.y + Math.sin(cam.pitch) * cam.dist, focus.z + Math.cos(cam.yaw) * cp * cam.dist);
     const minY = Math.max(groundAt(tmpV.x, tmpV.z) + 0.8, WATER_Y + 0.4);
