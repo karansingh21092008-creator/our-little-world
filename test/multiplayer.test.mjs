@@ -323,6 +323,86 @@ async function main() {
   check(fer.story.stage === 'ferry', 'Three logs and both boys on the raft start the crossing');
   const arr = await sK.wait((m) => m.t === 'teleport' && S.inDen(m.x, m.z), 3000);
   check(!!arr && !!(await sH.wait((m) => m.t === 'story' && m.story.stage === 'island', 2000)), 'The boys land on the villains\' island');
+
+  // ---- Chapter 3 (the boys have just landed on the island)
+  console.log('Night server: chapter 3');
+  const foesMsg = await sK.wait((m) => m.t === 'foes' && m.f.length === 12, 3000);
+  check(!!foesMsg, '12 guards patrol the island');
+  const guardOf = (id) => sK.msgs.slice().reverse().find((m) => m.t === 'foes' && m.f.some((f) => f[0] === id)).f.find((f) => f[0] === id);
+  const arriveK = S.ARRIVE;
+  const stabGuard = async (c, id, behind) => {
+    // stand right behind (or right in front of) the guard and stab
+    let g = guardOf(id);
+    const fx = Math.sin(g[3]), fz = Math.cos(g[3]);
+    const k = behind ? -1.3 : 1.3;
+    c.send(pos(g[1] + fx * k, g[2] + fz * k));
+    await sleep(120);
+    g = guardOf(id);
+    c.send({ t: 'stab' });
+    await sleep(120);
+  };
+  // 1. a guard that notices you shoots back
+  sK.send(pos(S.GUARD_SPAWNS[3].x + 4, S.GUARD_SPAWNS[3].z + 2));
+  const shotAtMe = await sK.wait((m) => m.t === 'shot' && String(m.by).startsWith('g'), 6000);
+  check(!!shotAtMe, 'A guard that sees a boy starts shooting');
+  const hurt = await sK.wait((m) => m.t === 'pstat' && m.who === 'karan' && m.hp < 100, 15000);
+  check(!!hurt, 'Karan loses health when he is hit');
+  sK.send(pos(arriveK.x, arriveK.z - 2));
+  // 2. knock guard 1 out silently from behind (it patrols, so wait until it is calm)
+  sH.send(pos(S.GUARD_SPAWNS[0].x - 20, S.GUARD_SPAWNS[0].z));
+  await sleep(300);
+  for (let i = 0; i < 12; i++) {
+    const g = guardOf('g1');
+    if (g[4] === 2) break;
+    await stabGuard(sH, 'g1', true);
+  }
+  const ko1 = await sH.wait((m) => m.t === 'foeko' && m.id === 'g1', 4000);
+  check(!!ko1 && ko1.by === 'hariom', 'A knife from behind knocks a guard out');
+  const gun = await sH.wait((m) => m.t === 'pstat' && m.who === 'hariom' && m.ammo >= S.AMMO_PER_KO, 2000);
+  check(!!gun, 'The guard\'s blaster gives Hari Om ammo');
+  // 3. shoot another guard from a distance (aim straight at it)
+  const g2 = guardOf('g2');
+  sH.send(pos(g2[1] - 10, g2[2]));
+  await sleep(300);
+  let shot = false;
+  for (let i = 0; i < 8 && !shot; i++) {
+    const t = guardOf('g2');
+    if (t[4] === 2) break;
+    sH.send(pos(t[1] - 10, t[2]));
+    await sleep(80);
+    sH.send({ t: 'shoot', dx: 1, dz: 0 });
+    await sleep(350);
+    shot = !!sH.msgs.find((m) => m.t === 'shot' && m.by === 'hariom' && m.hit);
+  }
+  check(shot, 'A blaster shot hits a guard');
+  // 4. everyone else is knocked out instantly by the test (stab from behind), then the bosses appear
+  for (const id of ['g2','g3','g4','g5','g6','g7','g8','g9','g10','g11','g12']) {
+    for (let i = 0; i < 25; i++) {
+      const g = guardOf(id);
+      if (g[4] === 2) break;
+      await stabGuard(sH, id, true);
+    }
+  }
+  const bossStage = await sK.wait((m) => m.t === 'story' && m.story.stage === 'boss', 4000);
+  check(!!bossStage, 'Knocking out all 12 guards brings the bosses');
+  check(!!(await sK.wait((m) => m.t === 'foes' && m.f.some((f) => f[0] === 'hemant') && m.f.some((f) => f[0] === 'vishal'), 2000)), 'Hemant and Vishal appear on the mountain');
+  for (const id of ['hemant', 'vishal']) {
+    for (let i = 0; i < 40; i++) {
+      const g = guardOf(id);
+      if (g[4] === 2) break;
+      sH.send(pos(g[1] + 1.2, g[2]));
+      await sleep(60);
+      sH.send({ t: 'stab' });
+      await sleep(120);
+    }
+  }
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'rescue', 5000)), 'Beating both bosses opens the rescue');
+  sK.send(pos(S.STAGE_GOALS.rescue.pt.x, S.STAGE_GOALS.rescue.pt.z)); sH.send(pos(S.STAGE_GOALS.rescue.pt.x + 1, S.STAGE_GOALS.rescue.pt.z));
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'freed', 4000)), 'Both boys at the gate free the girls');
+  check(!!(await sK.wait((m) => m.t === 'foes' && m.f.length === 0, 2000)), 'The guards are gone after the rescue');
+  sK.send({ t: 'story_ch3' });
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'island' && m.serverNow > bossStage.serverNow, 3000)), 'Chapter 3 can be restarted');
+
   sK.send({ t: 'story_ch2' });
   const ch2again = await sK.wait((m) => m.t === 'story' && m.story.stage === 'captive' && m.serverNow > fer.serverNow, 3000);
   check(!!ch2again, 'Chapter 2 can be restarted');

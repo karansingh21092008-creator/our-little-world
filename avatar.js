@@ -14,6 +14,7 @@ const LOOKS = {
   jaylakshmi: { g: 'f', shirt: 0x2bb8a8, pants: SKIN,     hair: 0x20120c, shoe: 0xffe0a8, label: '#12998a', style: 'bun', bindi: true },
   hemant:     { g: 'm', shirt: 0x1d1d25, pants: 0x2b2b36, hair: 0x101010, shoe: 0x111111, label: '#d32f2f', style: 'cap', shades: true, skin: SKIN_DARK },
   guard:      { g: 'm', shirt: 0x4f6b3a, pants: 0x2f3b2a, hair: 0x15100d, shoe: 0x111111, label: '#5b7a3a', style: 'cap', shades: true },
+  guard:      { g: 'm', shirt: 0x4d6b3a, pants: 0x2f3b2a, hair: 0x15100d, shoe: 0x141414, label: '#5b7a3a', style: 'cap', shades: true },
   vishal:     { g: 'm', shirt: 0x4a2f63, pants: 0x1d1d25, hair: 0x101010, shoe: 0x222222, label: '#b71c1c', style: 'beanie', shades: true },
 };
 export const LABEL_COLORS = Object.fromEntries(Object.entries(LOOKS).map(([k, v]) => [k, v.label]));
@@ -285,6 +286,21 @@ export function makeAvatar(who, displayName) {
     time: 0, phase: 0, blinkIn: 2 + Math.random() * 2, blink: 0, bubbleT: 0,
     pose: { lL: 0, lR: 0, aL: 0, aR: 0, lean: 0, y: 0, aZ: 0.08 },
   };
+}
+
+// A toy-like blaster that can be shown or hidden on any avatar.
+export function addGun(av) {
+  if (av.gun) return av.gun;
+  const g = new THREE.Group();
+  const dark = new THREE.MeshLambertMaterial({ color: 0x2a2d33 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.2, 0.55), dark); body.position.set(0, 0, 0.05); g.add(body);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.4, 6), new THREE.MeshLambertMaterial({ color: 0x6b7280 })); barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.04, 0.45); g.add(barrel);
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 0.1), dark); grip.position.set(0, -0.17, -0.1); grip.rotation.x = 0.3; g.add(grip);
+  g.position.set(0.33, 1.05, 0.38);
+  g.visible = false;
+  av.root.add(g);
+  av.gun = g;
+  return g;
 }
 
 export function showEmote(av, emoji) {

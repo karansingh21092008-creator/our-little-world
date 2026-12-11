@@ -194,3 +194,12 @@ input { font: inherit; }
 #btnCar { background: #ffe9a8; }
 #btnCar.out { background: #ffd0d0; }
 #drive { position: absolute; left: 50%; bottom: calc(16px + var(--sab)); transform: translateX(-50%); background: var(--glass); border-radius: 14px; padding: 6px 12px; font-size: 12px; font-weight: 700; pointer-events: none; }
+
+#btnStab { background: #e6e8ee; }
+#btnShoot { background: #ffd6a5; }
+#combat { position: absolute; left: 50%; top: calc(8px + var(--sat)); transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: var(--glass); border-radius: 14px; padding: 6px 10px; font-size: 12px; font-weight: 800; pointer-events: none; }
+#hpBar { width: 110px; height: 10px; background: #ffffff55; border-radius: 6px; overflow: hidden; border: 1px solid #0002; }
+#hpBar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #ff6b6b, #ffd166 40%, #6bdc8b); transition: width 0.25s; }
+#hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, rgba(255, 60, 60, 0.55)); transition: opacity 0.35s; z-index: 15; }
+#hurt.on { opacity: 1; transition: none; }
+#downed { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 16; background: #101018e0; color: #fff; font-weight: 800; padding: 14px 20px; border-radius: 18px; pointer-events: none; }

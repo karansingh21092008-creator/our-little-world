@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import {
   WORLD_HALF, WATER_Y, LAKE, ISLAND, HOME, CAFE, PICNIC, GARDEN, CHERRY, LAVENDER, PINK_VALLEY,
-  ITEMS, heightAt, progressOf, isNight, DEN, CELL, DEN_MOUNTAIN, groundAt, denHeight, NIGHT_KINDS,
+  ITEMS, heightAt, progressOf, isNight, DEN, CELL, DEN_MOUNTAIN, groundAt, denHeight, NIGHT_KINDS, stageIndex,
 } from './shared.js';
 import { buildWild, makeChapterItem } from './wild.js';
 
@@ -921,6 +921,7 @@ export function buildWorld(scene) {
   api.applyState = function applyState(st, silent = false) {
     state = st;
     api.state = st;
+    setGate(stageIndex((st.story && st.story.stage) || 'flowers') >= stageIndex('freed'));
     for (const id in itemObjs) {
       const o = itemObjs[id];
       const got = !!st.collected[id];

@@ -4,8 +4,9 @@ import {
   NAMES, WHOS, GIRLS, isGirl, EMOTES, COLLECT_RADIUS, WATER_Y, HOME, MISSIONS, ITEMS, KIDNAP_MS, KIDNAP_SPOT,
   groundAt, waterDepthAt, clampToWorld, progressOf, spawnFor, hourAt, isNight, formatHour,
   itemNeedsNight, canCollect, itemActive, stageItems, stageIndex, girlsCaptive, STAGE_GOALS, WILD_PTS, raftAt, inWild, wildWaterDepth,
+  GUARD_SPAWNS, FOE_NAMES, CELL, PLAYER_HP,
 } from './shared.js';
-import { makeAvatar, animateAvatar, showEmote } from './avatar.js';
+import { makeAvatar, animateAvatar, showEmote, addGun } from './avatar.js';
 import { buildWorld } from './world.js';
 import { createStory } from './story.js';
 import { Net } from './net.js';
@@ -235,8 +236,12 @@ function objective(st, p, girl) {
     sleep: { title: '🏕️ Rest by the fire', text: 'Both of you go to the campfire and rest until morning.' },
     lake: { title: '🛶 Cross the lake', text: sp('lake').have < sp('lake').total ? 'Collect 3 logs to build a raft.' : 'The raft is ready! Both of you stand on it.', bar: sp('lake').have < sp('lake').total ? sp('lake') : null },
     ferry: { title: '🛶 Crossing the lake…', text: 'Hold on tight!' },
-    island: { title: '🏝️ The villains\' island', text: 'You made it! Chapter 2 is complete. Next chapter: the guards and the rescue (coming soon).' },
+    island: { title: '🗡️ Sneak past the guards', text: `Creep up behind a guard and tap 🔪 to knock him out silently. Each guard gives you a 🔫. Knocked out ${guardCount().down}/${guardCount().total}.`, bar: [guardCount().down, guardCount().total] },
+    boss: { title: '👿 Beat Hemant and Vishal', text: 'They are on top of the mountain. Climb up and use 🔫 and 🔪! Stay together and keep an eye on your health.' },
+    rescue: { title: '🔓 Free the girls', text: 'The villains are down! Both of you walk to the cell gate.' },
+    freed: { title: '🎉 Everyone is free!', text: 'You rescued Ishu and Jay Lakshmi! More adventures are coming soon.' },
   };
+  if (st === 'freed') return boysText.freed;
   if (!girl) return boysText[st] || boysText.captive;
   const near = boysText[st] || boysText.captive;
   return { title: '🔒 Locked in a cell', text: `You are on Hemant and Vishal's island. Talk to the boys with 🎤! They are coming. Right now: ${near.title.replace(/^\S+\s/, '')}.` };
@@ -389,6 +394,30 @@ function onMessage(m) {
       worldState.story = m.story;
       setStory(m.story, m.serverNow, { reset: !!m.reset });
       break;
+    case 'foes':
+      onFoes(m.f);
+      break;
+    case 'shot':
+      addTracer(m.from[0], m.from[1], m.to[0], m.to[1], m.hit, !WHOS.includes(m.by));
+      break;
+    case 'pstat':
+      onPstat(m);
+      break;
+    case 'foeko': {
+      const f = foes[m.id];
+      const name = m.id.startsWith('g') ? 'a guard' : FOE_NAMES[m.id];
+      toast(`${m.by === me.who ? 'You' : NAMES[m.by]} knocked out ${name} ${m.stealth ? 'silently 🤫' : '💫'}`);
+      if (f) f.st = 2;
+      break;
+    }
+    case 'swing': {
+      const av = m.who === me.who ? me.avatar : peers[m.who] && peers[m.who].avatar;
+      if (av) showEmote(av, '🔪');
+      break;
+    }
+    case 'knocked':
+      if (m.who !== me.who && peers[m.who]) showEmote(peers[m.who].avatar, '💫');
+      break;
     case 'chat':
       chatLine(m.who, m.text);
       break;
@@ -416,6 +445,134 @@ function onMessage(m) {
       break;
     }
     default: break;
+  }
+}
+
+
+// ------------------------------------------------------------------ chapter 3: guards, bosses and the fight
+const foes = {}; // id -> { av, tx, tz, try_, st (0 patrol, 1 alert, 2 down), hp, mv, kind, starT }
+const pst = {}; // who -> { hp, ammo, down }
+const tracers = [];
+const tracerGeo = new THREE.CylinderGeometry(0.05, 0.05, 1, 5); tracerGeo.rotateX(Math.PI / 2); tracerGeo.translate(0, 0, 0.5);
+const flashGeo = new THREE.SphereGeometry(0.3, 8, 6);
+let actx = null;
+function pew(foe) {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain(), t0 = actx.currentTime;
+    o.type = 'square';
+    o.frequency.setValueAtTime(foe ? 240 : 420, t0); o.frequency.exponentialRampToValueAtTime(70, t0 + 0.1);
+    g.gain.setValueAtTime(0.04, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.12);
+    o.connect(g); g.connect(actx.destination); o.start(); o.stop(t0 + 0.13);
+  } catch { /* no audio */ }
+}
+function addTracer(fx, fz, tx, tz, hit, byFoe) {
+  const fy = groundAt(fx, fz) + 1.25, ty = groundAt(tx, tz) + 1.1;
+  const col = byFoe ? 0xff6b6b : 0xffe066;
+  const m = new THREE.Mesh(tracerGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true }));
+  m.position.set(fx, fy, fz); m.lookAt(tx, ty, tz); m.scale.set(1, 1, Math.max(0.5, Math.hypot(tx - fx, ty - fy, tz - fz)));
+  scene.add(m); tracers.push({ m, t: 0.16, max: 0.16 });
+  if (hit) {
+    const f = new THREE.Mesh(flashGeo, new THREE.MeshBasicMaterial({ color: 0xffa94d, transparent: true }));
+    f.position.set(tx, ty, tz); scene.add(f); tracers.push({ m: f, t: 0.22, max: 0.22, grow: true });
+  }
+  if (Math.hypot(fx - me.x, fz - me.z) < 45) pew(byFoe);
+}
+function stepTracers(dt) {
+  for (let i = tracers.length - 1; i >= 0; i--) {
+    const t = tracers[i]; t.t -= dt;
+    t.m.material.opacity = Math.max(0, t.t / t.max);
+    if (t.grow) t.m.scale.setScalar(1 + (1 - t.t / t.max) * 1.6);
+    if (t.t <= 0) { scene.remove(t.m); t.m.material.dispose(); tracers.splice(i, 1); }
+  }
+}
+function guardCount() {
+  const g = Object.values(foes).filter((f) => f.kind === 'guard');
+  const down = g.filter((f) => f.st === 2).length;
+  return { down, total: g.length || GUARD_SPAWNS.length };
+}
+let lastDown = -1;
+function clearFoes() { for (const id in foes) { scene.remove(foes[id].av.root); delete foes[id]; } lastDown = -1; }
+function onFoes(list) {
+  const seen = new Set();
+  for (const [id, x, z, ry, st, hp, mv] of list) {
+    seen.add(id);
+    let f = foes[id];
+    if (!f) {
+      const kind = id.startsWith('g') ? 'guard' : id;
+      const av = makeAvatar(kind, kind === 'guard' ? 'Guard' : FOE_NAMES[id]);
+      if (kind !== 'guard') av.root.scale.setScalar(1.12);
+      addGun(av).visible = true;
+      av.root.rotation.order = 'YXZ';
+      av.root.position.set(x, groundAt(x, z), z);
+      scene.add(av.root);
+      f = foes[id] = { av, tx: x, tz: z, try_: ry, st, hp, mv, kind: id.startsWith('g') ? 'guard' : 'boss', starT: 0 };
+    }
+    if (f.st === 0 && st === 1 && f.kind === 'guard') showEmote(f.av, '❗');
+    f.tx = x; f.tz = z; f.try_ = ry; f.st = st; f.hp = hp; f.mv = mv;
+  }
+  for (const id in foes) if (!seen.has(id)) { scene.remove(foes[id].av.root); delete foes[id]; }
+  const gc = guardCount().down;
+  if (gc !== lastDown) { lastDown = gc; renderMissions(); }
+}
+function stepFoes(dt) {
+  for (const id in foes) {
+    const f = foes[id], r = f.av.root, k = Math.min(1, dt * 8);
+    r.position.x += (f.tx - r.position.x) * k; r.position.z += (f.tz - r.position.z) * k;
+    let d = f.try_ - r.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); r.rotation.y += d * k;
+    const gy2 = groundAt(r.position.x, r.position.z);
+    if (f.st === 2) {
+      r.rotation.x += (-1.4 - r.rotation.x) * k; r.position.y = gy2 + 0.35;
+      f.av.gun.visible = false;
+      f.starT -= dt; if (f.starT <= 0) { f.starT = 2.4; showEmote(f.av, '💫'); }
+      animateAvatar(f.av, 'idle', dt);
+    } else {
+      r.rotation.x += (0 - r.rotation.x) * k; r.position.y = gy2;
+      animateAvatar(f.av, f.mv ? (f.st === 1 ? 'run' : 'walk') : 'idle', dt);
+    }
+  }
+}
+function hasCombat() { return !!me.who && !isGirl(me.who) && stageIndex(stageOf()) >= stageIndex('island') && stageOf() !== 'freed'; }
+function updateCombatHud() {
+  const on = hasCombat(), mine = pst[me.who] || { hp: PLAYER_HP, ammo: 0, down: false };
+  $('combat').classList.toggle('hidden', !on);
+  $('btnStab').classList.toggle('hidden', !on);
+  $('btnShoot').classList.toggle('hidden', !(on && mine.ammo > 0));
+  $('hpBar').firstElementChild.style.width = Math.max(0, mine.hp) + '%';
+  $('ammo').textContent = '🔫 ' + mine.ammo;
+  $('downed').classList.toggle('hidden', !(on && mine.down));
+}
+let lastStab = 0, lastShoot = 0;
+function doStab() {
+  const now = performance.now();
+  if (!hasCombat() || now - lastStab < 450 || (pst[me.who] && pst[me.who].down)) return;
+  lastStab = now;
+  net.send({ t: 'stab' });
+}
+function doShoot() {
+  const now = performance.now(), mine = pst[me.who];
+  if (!hasCombat() || !mine || mine.ammo <= 0 || mine.down || now - lastShoot < 300) return;
+  lastShoot = now;
+  let dx = Math.sin(me.ry), dz = Math.cos(me.ry), best = null, bd = 34;
+  for (const id in foes) {
+    const f = foes[id]; if (f.st === 2) continue;
+    const ex = f.av.root.position.x - me.x, ez = f.av.root.position.z - me.z, d = Math.hypot(ex, ez);
+    if (d < bd && (ex * dx + ez * dz) / (d || 1) > 0.5) { bd = d; best = { x: ex, z: ez }; }
+  }
+  if (best) { dx = best.x; dz = best.z; me.ry = Math.atan2(dx, dz); }
+  net.send({ t: 'shoot', dx: +dx.toFixed(3), dz: +dz.toFixed(3) });
+}
+$('btnStab').addEventListener('click', doStab);
+$('btnShoot').addEventListener('click', doShoot);
+function onPstat(m) {
+  const prev = pst[m.who] || { hp: PLAYER_HP, ammo: 0, down: false };
+  pst[m.who] = { hp: m.hp, ammo: m.ammo, down: m.down };
+  const av = m.who === me.who ? me.avatar : peers[m.who] && peers[m.who].avatar;
+  if (av) addGun(av).visible = m.ammo > 0 && !m.down;
+  if (m.who === me.who) {
+    if (m.hp < prev.hp - 1) { $('hurt').classList.add('on'); setTimeout(() => $('hurt').classList.remove('on'), 120); try { if (navigator.vibrate) navigator.vibrate(60); } catch { /* ignore */ } }
+    if (prev.ammo === 0 && m.ammo > 0) toast('🔫 You took the guard\'s blaster! Tap 🔫 to shoot.', true);
+    updateCombatHud();
   }
 }
 
@@ -513,6 +670,8 @@ const STAGE_TOAST = {
   sleep: ['🔥 Camp is ready. Both go to the campfire 🏕️', 'The boys are making a camp.'],
   lake: ['☀️ Good morning! Build a raft at the lake 🛶', 'A new morning. The boys reached the lake.'],
   ferry: ['🛶 The raft is moving!', 'The boys are crossing the lake on a raft!'],
+  boss: ['👿 All guards are down! Hemant and Vishal wait on top of the mountain!', 'The boys beat the guards! Hemant and Vishal are next.'],
+  rescue: ['🔑 The villains are beaten! Both go to the cell gate.', 'The villains are beaten! The boys are coming for you!'],
 };
 function chapter2Stage(next, join, prev) {
   const st = next.stage, girl = isGirl(me.who);
@@ -530,11 +689,18 @@ function chapter2Stage(next, join, prev) {
     if (!girl) { $('fade').classList.remove('hidden'); void $('fade').offsetWidth; $('fade').classList.add('on'); setTimeout(() => $('fade').classList.remove('on'), 5500); }
     return;
   }
+  if (st === 'freed') {
+    showChapter('Chapter 3 complete!', girl
+      ? 'The boys beat the villains and opened the gate! You are FREE!\n\nRun to your friends and celebrate 🎉'
+      : 'You beat Hemant and Vishal and freed Ishu and Jay Lakshmi! 🎉\n\nMore adventures are coming soon.');
+    world.fireworks(CELL.x, CELL.z + 4);
+    return;
+  }
   if (st === 'island') {
     $('fade').classList.remove('on');
     if (!join) showChapter('Chapter 2 complete!', girl
-      ? 'The boys crossed the lake and landed on the island! Stay quiet and keep talking to them with 🎤.\n\n(Next chapter: the guards and your rescue.)'
-      : 'You crossed the lake and landed on Hemant and Vishal\'s island!\n\nThe girls are somewhere on this island. Next chapter (coming soon): guards, knives, and the rescue!');
+      ? 'The boys crossed the lake and landed on the island! Stay quiet and keep talking to them with 🎤.\n\nThe guards are everywhere. Warn the boys when you see one!'
+      : 'You crossed the lake and landed on Hemant and Vishal\'s island!\n\n12 guards patrol the island. Sneak up behind one and tap 🔪 to knock him out silently. Every guard you knock out gives you a 🔫 blaster. If a guard sees you he will shoot, so keep moving!\n\nKnock out all the guards, beat Hemant and Vishal on the mountain, and free the girls.');
     else toast('🏝️ The boys are on the villains\' island');
     return;
   }
@@ -556,6 +722,7 @@ function setStory(next, serverNow, opts) {
   }
   const key = next.stage + (next.sleeping ? '*' : '');
   if (key === lastStage) return;
+  if (stageIndex(next.stage) < stageIndex('island')) { clearFoes(); for (const w in pst) delete pst[w]; for (const av of [me.avatar, ...Object.values(peers).map((p) => p.avatar)]) if (av && av.gun) av.gun.visible = false; }
   const prev = lastStage;
   lastStage = key;
   const join = !!opts.join;
@@ -640,6 +807,7 @@ function leaveToLobby(msg) {
   $('phone').classList.add('hidden');
   $('fade').classList.remove('on');
   uiOpen = false;
+  clearFoes();
   for (const w of WHOS) if (peers[w]) { peers[w].has = false; peers[w].connected = false; peers[w].avatar.root.visible = false; }
   lastStage = null;
   setLobbyMsg(msg || '', false);
@@ -681,6 +849,19 @@ $('btnQuality').addEventListener('click', () => { quality = quality === 'high' ?
 $('btnTime').addEventListener('click', () => {
   const night = isNight(hourAt(nowSync(), game.clock));
   net.send({ t: 'settime', hour: night ? 9 : 21 });
+  $('menu').classList.add('hidden'); uiOpen = anyUiOpen();
+});
+let ch3Armed = 0;
+$('btnCh3').addEventListener('click', () => {
+  if (stageIndex(stageOf()) < stageIndex('island')) { toast('Chapter 3 starts when you land on the island'); return; }
+  if (!ch3Armed) {
+    $('btnCh3').textContent = 'Tap again to restart chapter 3';
+    ch3Armed = setTimeout(() => { ch3Armed = 0; $('btnCh3').textContent = '🏝️ Restart chapter 3 (island)'; }, 3500);
+    return;
+  }
+  clearTimeout(ch3Armed); ch3Armed = 0;
+  $('btnCh3').textContent = '🏝️ Restart chapter 3 (island)';
+  net.send({ t: 'story_ch3' });
   $('menu').classList.add('hidden'); uiOpen = anyUiOpen();
 });
 let ch2Armed = 0;
@@ -729,8 +910,14 @@ $('btnHint').addEventListener('click', () => {
     const t = nearest(left); world.showBeacon(t.x, t.z); toast('A moonflower is glowing over there 🌙');
     return;
   }
+  if (st === 'freed') { toast('Everyone is safe! More adventures are coming 💕'); return; }
   if (girlsCaptive(st)) {
     if (isGirl(me.who)) { toast('🔒 Talk to Karan and Hari Om with 🎤. They are coming!'); return; }
+    if (st === 'island') {
+      const up = Object.values(foes).filter((f) => f.kind === 'guard' && f.st !== 2).map((f) => ({ x: f.av.root.position.x, z: f.av.root.position.z }));
+      if (up.length) { const t = nearest(up); world.showBeacon(t.x, t.z); toast('A guard is there. Sneak up from behind 🔪'); return; }
+    }
+    if (st === 'boss') { world.showBeacon(900, 880); toast('Hemant and Vishal are on the mountain top 👿'); return; }
     const left = stageItems(st).filter((i) => !worldState.collected[i.id]);
     if (left.length) { const t = nearest(left); world.showBeacon(t.x, t.z); toast('Follow the glow ✨'); return; }
     const goal = STAGE_GOALS[st];
@@ -824,6 +1011,8 @@ window.addEventListener('keydown', (e) => {
   if (k === 'h') $('btnHint').click();
   if (k === 'p') wantPhoto = true;
   if (k === 'm') $('btnMic').click();
+  if (k === 'f') doStab();
+  if (k === 'g') doShoot();
   input.keys.add(k);
 });
 window.addEventListener('keyup', (e) => input.keys.delete(e.key.toLowerCase()));
@@ -849,6 +1038,7 @@ function collide(x, z, R = 0.35) {
 }
 
 function stepPlayer(dt) {
+  if (pst[me.who] && pst[me.who].down) { me.anim = 'sit'; input.jump = false; input.jx = input.jy = 0; return; }
   if (seat >= 0) {
     if (seat === 0) driveCar(dt);
     const sp = seatPos(seat);
@@ -1015,6 +1205,9 @@ function frame(nowMs) {
     animateAvatar(p.avatar, p.anim, dt);
   }
 
+  stepFoes(dt);
+  stepTracers(dt);
+
   // camera: follows us (smoothly, never under the ground), or the cutscene director
   if (fullCut) {
     camera.position.copy(story.camera.pos);
@@ -1073,6 +1266,7 @@ function frame(nowMs) {
   if (hudT > 0.3) {
     hudT = 0;
     updateCarButton();
+    updateCombatHud();
     const night = isNight(hour);
     clockEl.textContent = `${night ? '🌙' : '☀️'} ${formatHour(hour)}`;
     $('btnTime').textContent = night ? '☀️ Make it day' : '🌙 Make it night';
@@ -1082,7 +1276,7 @@ requestAnimationFrame(frame);
 
 // Small hooks so the automatic tests can look at the game from outside.
 window.__kiw = {
-  me, peers, game, world, story, voice, cam, camera, scene, carSt, input, carSeat: () => seat,
+  me, peers, game, world, story, voice, cam, camera, scene, carSt, input, foes, pst, carSeat: () => seat,
   get worldState() { return worldState; },
   get cutscene() { return cutscene; },
   beginCutscene,
