@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import {
   WILD, WILD_PTS, LAKE_U, WATER_Y, wildHeight, raftAt, stageIndex, ITEMS,
-} from './shared.js';
+} from '../shared.js';
 
 const lam = (color, extra = {}) => new THREE.MeshLambertMaterial({ color, ...extra });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -20,36 +20,6 @@ function glowSprite(color, scale, opacity = 1) {
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending }));
   sp.scale.set(scale, scale, 1);
   return sp;
-}
-
-// A soft grey noise that is multiplied onto the ground colours so grass and rock do not look flat.
-let detailCache = null;
-export function detailTexture(repeatX, repeatY) {
-  if (!detailCache) {
-    const N = 256, cv = document.createElement('canvas'); cv.width = cv.height = N;
-    const g = cv.getContext('2d'), img = g.createImageData(N, N), r = rng(5);
-    const grid = (n) => Array.from({ length: n * n }, () => r());
-    const layers = [{ n: 8, w: 0.5, v: grid(8) }, { n: 32, w: 0.3, v: grid(32) }, { n: 128, w: 0.2, v: grid(128) }];
-    const sample = (L, x, y) => {
-      const fx = (x / N) * L.n, fy = (y / N) * L.n, x0 = Math.floor(fx) % L.n, y0 = Math.floor(fy) % L.n, x1 = (x0 + 1) % L.n, y1 = (y0 + 1) % L.n;
-      const tx = fx - Math.floor(fx), ty = fy - Math.floor(fy), sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
-      const a = L.v[y0 * L.n + x0], b = L.v[y0 * L.n + x1], c = L.v[y1 * L.n + x0], d = L.v[y1 * L.n + x1];
-      return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
-    };
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-      let v = 0; for (const L of layers) v += sample(L, x, y) * L.w;
-      const c = Math.round(255 * (0.72 + 0.34 * v));
-      const i = (y * N + x) * 4; img.data[i] = img.data[i + 1] = img.data[i + 2] = c; img.data[i + 3] = 255;
-    }
-    g.putImageData(img, 0, 0);
-    detailCache = new THREE.CanvasTexture(cv);
-    detailCache.wrapS = detailCache.wrapT = THREE.RepeatWrapping;
-    detailCache.colorSpace = THREE.NoColorSpace;
-    detailCache.anisotropy = 4;
-  }
-  const t = detailCache.clone(); t.needsUpdate = true;
-  t.repeat.set(repeatX, repeatY);
-  return t;
 }
 
 // ------------------------------------------------------------------ pick-up models for chapter 2 (an emoji on a glowing disc)
@@ -197,8 +167,7 @@ export function buildWild(scene) {
   }
   geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
   geo.computeVertexNormals();
-  const terrain = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, map: detailTexture((x1 - x0) / 5, (z1 - z0) / 5) }));
-  terrain.receiveShadow = true;
+  const terrain = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
   terrain.position.set((x0 + x1) / 2, 0, (z0 + z1) / 2);
   root.add(terrain);
 

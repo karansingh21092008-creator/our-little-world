@@ -1,8 +1,8 @@
 // Chapter 1 cutscene: "The Moonflower Night". Hemant and Vishal arrive by plane, take Ishu and
 // Jay Lakshmi away. The scene is driven by one clock value, so every phone shows the same moment.
 import * as THREE from 'three';
-import { makeAvatar, animateAvatar, showEmote } from './avatar.js';
-import { KIDNAP_SPOT, KIDNAP_MS, groundAt, HOME, CELL, HOMEFLY_MS, homeArrival } from './shared.js';
+import { makeAvatar, animateAvatar, showEmote } from '../avatar.js';
+import { KIDNAP_SPOT, KIDNAP_MS, groundAt, HOME, CELL, HOMEFLY_MS, homeArrival } from '../shared.js';
 
 const clamp01 = (t) => Math.min(1, Math.max(0, t));
 const ease = (t) => { t = clamp01(t); return t * t * (3 - 2 * t); };

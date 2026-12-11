@@ -203,3 +203,11 @@ input { font: inherit; }
 #hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, rgba(255, 60, 60, 0.55)); transition: opacity 0.35s; z-index: 15; }
 #hurt.on { opacity: 1; transition: none; }
 #downed { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 16; background: #101018e0; color: #fff; font-weight: 800; padding: 14px 20px; border-radius: 18px; pointer-events: none; }
+
+#levelPick { position: fixed; inset: 0; z-index: 36; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(8, 4, 24, 0.7); }
+#levelPick .card { max-height: 94vh; overflow: auto; }
+#levelList { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+.levelBtn { text-align: left; border: 0; border-radius: 18px; padding: 12px 14px; background: linear-gradient(135deg, #ff8fb8, #ffb86b); color: #fff; font: inherit; cursor: pointer; }
+.levelBtn b { display: block; font-size: 1.05em; }
+.levelBtn span { font-size: 0.85em; opacity: 0.95; }
+.levelBtn.locked { background: #d8d4de; color: #6f6a78; cursor: default; }

@@ -2,9 +2,9 @@
 import * as THREE from 'three';
 import {
   WORLD_HALF, WATER_Y, LAKE, ISLAND, HOME, CAFE, PICNIC, GARDEN, CHERRY, LAVENDER, PINK_VALLEY,
-  ITEMS, heightAt, progressOf, isNight, DEN, CELL, DEN_MOUNTAIN, groundAt, denHeight, NIGHT_KINDS, stageIndex,
+  ITEMS, KIDNAP_SPOT, heightAt, progressOf, isNight, DEN, CELL, DEN_MOUNTAIN, groundAt, denHeight, NIGHT_KINDS, stageIndex,
 } from './shared.js';
-import { buildWild, makeChapterItem, detailTexture } from './wild.js';
+import { buildWild, makeChapterItem } from './level1/wild.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
@@ -227,11 +227,6 @@ export function buildWorld(scene) {
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xfff2d6, 2.4);
   scene.add(sun, sun.target);
-  sun.castShadow = false; // switched on by the High graphics setting
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -42; sun.shadow.camera.right = 42; sun.shadow.camera.top = 42; sun.shadow.camera.bottom = -42;
-  sun.shadow.camera.near = 20; sun.shadow.camera.far = 260;
-  sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.05; sun.shadow.radius = 2;
 
   // ---- sun, moon, stars
   const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(14, 16, 12), new THREE.MeshBasicMaterial({ color: 0xfff1a8, fog: false }));
@@ -268,9 +263,7 @@ export function buildWorld(scene) {
   }
   tgeo.setAttribute('color', new THREE.BufferAttribute(tcol, 3));
   tgeo.computeVertexNormals();
-  const terrainMesh = new THREE.Mesh(tgeo, new THREE.MeshLambertMaterial({ vertexColors: true, map: detailTexture(SIZE / 5, SIZE / 5) }));
-  terrainMesh.receiveShadow = true;
-  scene.add(terrainMesh);
+  scene.add(new THREE.Mesh(tgeo, new THREE.MeshLambertMaterial({ vertexColors: true })));
 
   // ---- lake
   const water = new THREE.Mesh(
@@ -301,10 +294,28 @@ export function buildWorld(scene) {
     const type = inCherry ? 'cherry' : h > 16 ? 'pine' : 'round';
     treeSpots.push({ x, z, h, type, s: 0.8 + rnd() * 0.7, ry: rnd() * 6.28, v: rnd() });
   }
-  const trunkGeo = new THREE.CylinderGeometry(0.22, 0.32, 2.6, 6); trunkGeo.translate(0, 1.3, 0);
-  const roundGeo = new THREE.IcosahedronGeometry(1.7, 1); roundGeo.translate(0, 3.6, 0);
-  const pineGeo = new THREE.ConeGeometry(1.5, 4.4, 7); pineGeo.translate(0, 4.3, 0);
-  const cherryGeo = new THREE.IcosahedronGeometry(1.9, 1); cherryGeo.translate(0, 3.7, 0);
+  // little helper: glue several blobs into one geometry so a tree is still a single instanced mesh
+  const blobs = (parts) => {
+    const pos = [], nor = [];
+    for (const [g0, x, y, z, sx = 1, sy = 1, sz = 1] of parts) {
+      const g = g0.index ? g0.toNonIndexed() : g0;
+      g.scale(sx, sy, sz); g.translate(x, y, z); g.computeVertexNormals();
+      pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array);
+    }
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return out;
+  };
+  const ico = (r, d = 1) => new THREE.IcosahedronGeometry(r, d);
+  const trunkGeo = blobs([
+    [new THREE.CylinderGeometry(0.2, 0.36, 2.9, 7), 0, 1.45, 0],
+    [new THREE.CylinderGeometry(0.1, 0.16, 1.3, 5), 0.5, 3.0, 0.1],
+    [new THREE.CylinderGeometry(0.09, 0.14, 1.1, 5), -0.45, 3.1, -0.15],
+  ]);
+  const roundGeo = blobs([[ico(1.75), 0, 3.9, 0, 1, 0.92, 1], [ico(1.25), 1.15, 3.3, 0.5], [ico(1.2), -1.1, 3.5, -0.6], [ico(1.15), 0.2, 5.0, -0.2], [ico(1.0), -0.5, 3.2, 1.2]]);
+  const pineGeo = blobs([[new THREE.ConeGeometry(2.0, 2.6, 8), 0, 3.2, 0], [new THREE.ConeGeometry(1.6, 2.5, 8), 0, 4.6, 0], [new THREE.ConeGeometry(1.15, 2.3, 8), 0, 6.0, 0], [new THREE.ConeGeometry(0.7, 1.7, 8), 0, 7.2, 0]]);
+  const cherryGeo = blobs([[ico(1.9), 0, 3.9, 0, 1, 0.9, 1], [ico(1.3), 1.4, 3.4, 0.6], [ico(1.3), -1.3, 3.5, -0.7], [ico(1.2), 0.1, 5.1, 0.2]]);
   const count = (t) => treeSpots.filter((s) => s.type === t).length;
   const trunks = new THREE.InstancedMesh(trunkGeo, lam(0x7a5233), treeSpots.length);
   const rounds = new THREE.InstancedMesh(roundGeo, lam(0xffffff), Math.max(1, count('round')));
@@ -325,6 +336,62 @@ export function buildWorld(scene) {
     m.instanceMatrix.needsUpdate = true;
     if (m.instanceColor) m.instanceColor.needsUpdate = true;
     scene.add(m);
+  }
+
+  // ---- bushes and hedges: round green bushes scattered around the garden, the paths and the meadows
+  {
+    const br = mulberry32(777);
+    const bushSpots = [];
+    const tryBush = (x, z, s, kind) => {
+      const h = groundY(x, z);
+      if (h < 1.9 || h > 24) return;
+      if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 3) return;
+      if (Math.hypot(x - HOME.x, z - HOME.z) < 9.5 || Math.hypot(x - CAFE.x, z - CAFE.z) < 9 || Math.hypot(x - PICNIC.x, z - PICNIC.z) < 6) return;
+      if (distToPaths(x, z) < 1.8 || inLavender(x, z, 3) || nearItem(x, z, 1.8)) return;
+      if (Math.hypot(x - GARDEN.x, z - GARDEN.z) < 5) return;
+      if (x > HOME.x - 2 && x < HOME.x + 140 && Math.abs(z - (HOME.z + 16)) < 4.5) return; // plane landing strip at home
+      if (Math.hypot(x - KIDNAP_SPOT.x, z - KIDNAP_SPOT.z) < 22 && Math.abs(z - KIDNAP_SPOT.z - 14) < 6) return; // keep the little runway clear
+      bushSpots.push({ x, z, h, s, kind, ry: br() * 6.28, v: br() });
+    };
+    // a hedge ring around the flower garden, with an opening where the path comes in
+    const ringR = GARDEN.r + 1.5;
+    for (let a = 0; a < Math.PI * 2; a += 0.085) {
+      const x = GARDEN.x + Math.cos(a) * ringR, z = GARDEN.z + Math.sin(a) * ringR;
+      if (Math.hypot(x - GARDEN_EDGE.x, z - GARDEN_EDGE.z) < 7) continue;
+      tryBush(x, z, 0.9 + br() * 0.4, br() < 0.18 ? 'flower' : 'green');
+    }
+    // scattered bushes inside the garden
+    for (let i = 0; i < 70; i++) { const a = br() * 6.28, d = 7 + Math.sqrt(br()) * (GARDEN.r - 9); tryBush(GARDEN.x + Math.cos(a) * d, GARDEN.z + Math.sin(a) * d, 0.7 + br() * 0.7, br() < 0.3 ? 'flower' : 'green'); }
+    // along the paths, in the meadow and near the trees
+    for (let i = 0; i < 700; i++) { const x = (br() * 2 - 1) * 200, z = (br() * 2 - 1) * 200; if (br() < 0.55 && treeSpots.length) { const t = treeSpots[Math.floor(br() * treeSpots.length)]; tryBush(t.x + (br() - 0.5) * 7, t.z + (br() - 0.5) * 7, 0.6 + br() * 0.8, br() < 0.12 ? 'flower' : 'green'); } else tryBush(x, z, 0.6 + br() * 0.7, br() < 0.1 ? 'flower' : 'green'); }
+    for (const P of PATHS) for (let i = 0; i < 26; i++) {
+      const u = br(), side = br() < 0.5 ? -1 : 1, dx = P[1].x - P[0].x, dz = P[1].z - P[0].z, L = Math.hypot(dx, dz);
+      tryBush(P[0].x + dx * u + (-dz / L) * side * (3 + br() * 2), P[0].z + dz * u + (dx / L) * side * (3 + br() * 2), 0.6 + br() * 0.5, br() < 0.35 ? 'flower' : 'green');
+    }
+    const bushGeo = blobs([[ico(0.8), 0, 0.55, 0, 1, 0.8, 1], [ico(0.6), 0.65, 0.4, 0.25], [ico(0.58), -0.6, 0.42, -0.2], [ico(0.5), 0.1, 0.45, -0.7]]);
+    const bushes = new THREE.InstancedMesh(bushGeo, lam(0xffffff), bushSpots.length);
+    const dmb = new THREE.Object3D(), cb = new THREE.Color();
+    bushSpots.forEach((b, i) => {
+      dmb.position.set(b.x, b.h - 0.1, b.z); dmb.rotation.set(0, b.ry, 0); dmb.scale.set(b.s * (1 + b.v * 0.3), b.s, b.s * (1.1 - b.v * 0.2)); dmb.updateMatrix();
+      bushes.setMatrixAt(i, dmb.matrix);
+      bushes.setColorAt(i, b.kind === 'flower' ? cb.setHSL(0.30 + b.v * 0.05, 0.5, 0.3) : cb.setHSL(0.27 + b.v * 0.09, 0.5, 0.28 + b.v * 0.12));
+      colliders.push({ x: b.x, z: b.z, r: 0.6 * b.s });
+    });
+    bushes.instanceMatrix.needsUpdate = true; bushes.instanceColor.needsUpdate = true;
+    scene.add(bushes);
+    // bright little blossoms on the flowering bushes
+    const blossoms = bushSpots.filter((b) => b.kind === 'flower');
+    const blGeo = new THREE.SphereGeometry(0.11, 6, 4);
+    const bl = new THREE.InstancedMesh(blGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), blossoms.length * 9);
+    const palette = [0xff6fa8, 0xffd54f, 0xffffff, 0xff8a65, 0xc58bff];
+    let k = 0;
+    for (const b of blossoms) for (let j = 0; j < 9; j++) {
+      const a = br() * 6.28, up = br() * 1.2 + 0.2, rr = 0.75 * b.s;
+      dmb.position.set(b.x + Math.cos(a) * rr * (1 - up * 0.3), b.h + 0.2 + up * 0.8 * b.s, b.z + Math.sin(a) * rr * (1 - up * 0.3)); dmb.rotation.set(0, 0, 0); dmb.scale.setScalar(b.s); dmb.updateMatrix();
+      bl.setMatrixAt(k, dmb.matrix); bl.setColorAt(k++, cb.setHex(palette[Math.floor(br() * palette.length)]));
+    }
+    bl.instanceMatrix.needsUpdate = true; if (bl.instanceColor) bl.instanceColor.needsUpdate = true;
+    scene.add(bl);
   }
 
   // ---- flowers (garden, pink valley, meadow) and lavender
@@ -513,8 +580,7 @@ export function buildWorld(scene) {
     }
     igeo.setAttribute('color', new THREE.BufferAttribute(icol, 3));
     igeo.computeVertexNormals();
-    const island = new THREE.Mesh(igeo, new THREE.MeshLambertMaterial({ vertexColors: true, map: detailTexture(24, 24) }));
-    island.receiveShadow = true;
+    const island = new THREE.Mesh(igeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
     island.position.set(DEN.x, 0, DEN.z);
     scene.add(island);
 
@@ -790,12 +856,7 @@ export function buildWorld(scene) {
   };
   const wild = buildWild(scene);
   for (const c of wild.colliders) colliders.push(c);
-  // things in the world that throw shadows (the ground and the sky do not)
-  scene.traverse((o) => {
-    if (o.isMesh && !o.receiveShadow && !o.castShadow && !o.isSprite && o.material && !o.material.transparent && o.material.fog !== false && (o.material.isMeshLambertMaterial || o.material.isMeshStandardMaterial)) o.castShadow = true;
-  });
-  const setShadows = (on) => { sun.castShadow = !!on; };
-  const api = { colliders, night: 0, state, wild, setGate, setShadows };
+  const api = { colliders, night: 0, state, wild, setGate };
 
   api.update = function update(dt, hour, focus, players, serverNow = Date.now()) {
     t += dt;

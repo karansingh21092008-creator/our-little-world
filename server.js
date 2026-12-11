@@ -15,7 +15,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
 const PUBLIC_DIR = __dirname;
 // Only the game files are public (never server.js, data or package files).
-const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js', 'voice.js', 'story.js', 'wild.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']);
+const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js', 'voice.js', 'levels.js', 'level1/story.js', 'level1/wild.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']);
 const VENDOR_DIR = path.join(__dirname, 'node_modules', 'three', 'build');
 
 const ROOM_TTL_MS = 30 * 24 * 3600 * 1000;
@@ -542,6 +542,7 @@ function handleAuth(ws, m) {
       world: { collected: {}, done: {}, hearts: 0, story: S.STORY_STAGES.includes(process.env.START_STAGE) ? { stage: process.env.START_STAGE, at: Date.now() } : S.newStory() },
       players: emptyPlayers(),
       lastCheck: 0,
+      level: 1,
     };
     rooms.set(code, room);
     attach(ws, room, m.who);
