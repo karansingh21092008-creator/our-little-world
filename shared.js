@@ -245,9 +245,9 @@ export function progressOf(world) {
 // Story stages: 'flowers' (pick moonflowers) -> 'kidnap' (cutscene) -> 'captive' (girls are on the island)
 // Chapter 2: 'captive' (pack the bags) -> 'car' (find car parts) -> 'drive' (drive to the mountain) -> 'climb' (cross the mountain)
 // -> 'jungle' (find fruit) -> 'camp' (firewood) -> 'sleep' (night by the fire) -> 'lake' (raft logs) -> 'ferry' -> 'island'.
-export const STORY_STAGES = ['flowers', 'kidnap', 'captive', 'car', 'drive', 'climb', 'jungle', 'camp', 'sleep', 'lake', 'ferry', 'island', 'boss', 'rescue', 'freed'];
+export const STORY_STAGES = ['flowers', 'kidnap', 'captive', 'car', 'drive', 'climb', 'jungle', 'camp', 'sleep', 'lake', 'ferry', 'island', 'boss', 'rescue', 'fly', 'freed'];
 export const stageIndex = (st) => STORY_STAGES.indexOf(st);
-export const girlsCaptive = (st) => stageIndex(st) >= 2 && st !== 'freed';
+export const girlsCaptive = (st) => stageIndex(st) >= 2 && stageIndex(st) < stageIndex('fly');
 export const ITEM_STAGES = ['captive', 'car', 'jungle', 'camp', 'lake'];
 export const STAGE_AFTER = (st) => STORY_STAGES[stageIndex(st) + 1];
 // Where both boys must be together to finish a stage: { pt, r }.
@@ -302,3 +302,9 @@ export function formatHour(hour) {
   h = h % 12; if (h === 0) h = 12;
   return `${h}:${String(m).padStart(2, '0')} ${ap}`;
 }
+
+// ---------------------------------------------------------------- chapter 4: the flight home
+export const HOMEFLY_MS = 40000; // length of the "fly home" cutscene
+// Where the four friends stand when the plane has landed in front of their house (offsets from HOME).
+export const HOME_ARRIVE = { karan: [-3, 9.5], ishu: [-1, 9.5], hariom: [1, 9.5], jaylakshmi: [3, 9.5] };
+export const homeArrival = (who) => { const o = HOME_ARRIVE[who] || [0, 9.5]; return { x: HOME.x + o[0], z: HOME.z + o[1] }; };

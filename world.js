@@ -934,7 +934,7 @@ export function buildWorld(scene) {
   api.applyState = function applyState(st, silent = false) {
     state = st;
     api.state = st;
-    setGate(stageIndex((st.story && st.story.stage) || 'flowers') >= stageIndex('freed'));
+    setGate(stageIndex((st.story && st.story.stage) || 'flowers') >= stageIndex('fly'));
     for (const id in itemObjs) {
       const o = itemObjs[id];
       const got = !!st.collected[id];

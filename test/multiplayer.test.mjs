@@ -230,7 +230,7 @@ async function main() {
   console.log('Story: moonflowers, kidnapping, captive girls, reset (night server)');
   const nightDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiw-test-night-'));
   const NPORT = PORT + 1;
-  server = await startServer(NPORT, nightDir, { START_HOUR: '22', KIDNAP_MS: '700', SLEEP_MS: '600', FERRY_MS: '700' });
+  server = await startServer(NPORT, nightDir, { START_HOUR: '22', KIDNAP_MS: '700', SLEEP_MS: '600', FERRY_MS: '700', HOMEFLY_MS: '900' });
   const sK = await client(NPORT); sK.send({ t: 'create', who: 'karan' });
   const sKj = await sK.wait((m) => m.t === 'joined');
   const nightCode = sKj.code;
@@ -398,7 +398,11 @@ async function main() {
   }
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'rescue', 5000)), 'Beating both bosses opens the rescue');
   sK.send(pos(S.STAGE_GOALS.rescue.pt.x, S.STAGE_GOALS.rescue.pt.z)); sH.send(pos(S.STAGE_GOALS.rescue.pt.x + 1, S.STAGE_GOALS.rescue.pt.z));
-  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'freed', 4000)), 'Both boys at the gate free the girls');
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'fly', 4000)), 'Both boys at the gate free the girls and the flight home starts');
+  check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'freed', 4000)), 'After the flight the story reaches freed');
+  const arrJ = await sJ.wait((m) => m.t === 'teleport' && Math.hypot(m.x - S.homeArrival('jaylakshmi').x, m.z - S.homeArrival('jaylakshmi').z) < 0.5, 2000);
+  check(!!arrJ, 'Jay Lakshmi lands in front of the house');
+  check(!!(await sK.wait((m) => m.t === 'teleport' && Math.hypot(m.x - S.homeArrival('karan').x, m.z - S.homeArrival('karan').z) < 0.5, 2000)), 'Karan lands in front of the house');
   check(!!(await sK.wait((m) => m.t === 'foes' && m.f.length === 0, 2000)), 'The guards are gone after the rescue');
   sK.send({ t: 'story_ch3' });
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'island' && m.serverNow > bossStage.serverNow, 3000)), 'Chapter 3 can be restarted');

@@ -2,7 +2,7 @@
 // Jay Lakshmi away. The scene is driven by one clock value, so every phone shows the same moment.
 import * as THREE from 'three';
 import { makeAvatar, animateAvatar, showEmote } from './avatar.js';
-import { KIDNAP_SPOT, KIDNAP_MS, groundAt } from './shared.js';
+import { KIDNAP_SPOT, KIDNAP_MS, groundAt, HOME, CELL, HOMEFLY_MS, homeArrival } from './shared.js';
 
 const clamp01 = (t) => Math.min(1, Math.max(0, t));
 const ease = (t) => { t = clamp01(t); return t * t * (3 - 2 * t); };
@@ -86,6 +86,8 @@ export function createStory(scene) {
     ishu: makeAvatar('ishu', 'Ishu'),
     jay: makeAvatar('jaylakshmi', 'Jay Lakshmi'),
     hemant: makeAvatar('hemant', 'Hemant'),
+    karan: makeAvatar('karan', 'Karan'),
+    hariom: makeAvatar('hariom', 'Hari Om'),
     vishal: makeAvatar('vishal', 'Vishal'),
   };
   const plane = makePlane();
@@ -107,6 +109,7 @@ export function createStory(scene) {
     _startAt: 0,
     _emoted: false,
     shake: 0,
+    kind: 'kidnap',
   };
 
   const wx = (u) => B.x + u;
@@ -133,10 +136,155 @@ export function createStory(scene) {
     return { u, alt, pitch, speed };
   }
 
+  // ------------------------------------------------------------ chapter 4: the flight home
+  const HT = { board: 6.2, fly: 10, land: 27, landed: 33, out: 33.8, end: HOMEFLY_MS / 1000 };
+  const GATE = { x: CELL.x, z: CELL.z + CELL.half + 0.5 };
+  const RUNW = { z: GATE.z + 10, x0: GATE.x + 5 };               // the plane waits here on the island, nose to the east
+  const DOOR_I = { x: RUNW.x0 + 0.6, z: RUNW.z - 1.8 };
+  const TAKEOFF = { x: GATE.x + 52, z: RUNW.z };
+  const LAND = { z: HOME.z + 16, xStop: HOME.x + 5, xAppr: HOME.x + 130 };
+  const DOOR_H = { x: LAND.xStop + 1, z: LAND.z - 1.8 };
+  const bez = (p0, p1, p2, p3, s) => {
+    const k = 1 - s, a = k * k * k, b = 3 * k * k * s, c = 3 * k * s * s, d = s * s * s;
+    return [a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]];
+  };
+  const P0 = [TAKEOFF.x, TAKEOFF.z], P3 = [LAND.xAppr, LAND.z];
+  const P1 = [P0[0] + 160, P0[1] - 20], P2 = [P3[0] + 320, P3[1] + 10];
+  const FLY_ALT0 = 14, FLY_ARC = 110;
+  const HOME_CAPS = [
+    [0.3, 3.0, 'The gate is open! Ishu: KARAN! HARI OM! 🥹'],
+    [3.0, 6.0, 'Jay Lakshmi: Let us go home. Please, take us home!'],
+    [6.4, 10, 'Karan: Hold on tight everyone! ✈️'],
+    [10.5, 17, 'Hari Om: Look at that sea… we are really leaving it behind.'],
+    [17, 24, 'Ishu: Thank you for coming for us. 💕'],
+    [24, 29, 'Jay Lakshmi: I can see our home! 🏠'],
+    [29, 33.5, 'The plane lands softly in front of the house…'],
+    [34.5, 40, 'Karan, Ishu, Hari Om and Jay Lakshmi: Home sweet home! 🏠💕'],
+  ];
+  const _fwd = new THREE.Vector3();
+  const home = { px: 0, pz: 0, py: 0, heading: 0, prevX: 0, prevZ: 0, smoothH: 0, init: false };
+
+  function planeHome(t) {
+    let x, z, alt = 0, pitch = 0, ground = true;
+    if (t < HT.board) { x = RUNW.x0; z = RUNW.z; }
+    else if (t < HT.fly) {
+      const s = (t - HT.board) / (HT.fly - HT.board);                // takeoff run
+      x = lerp(RUNW.x0, TAKEOFF.x, s * s); z = RUNW.z;
+      if (s > 0.55) { alt = (s - 0.55) / 0.45 * FLY_ALT0; pitch = 0.26; ground = false; }
+    } else if (t < HT.land) {
+      const s = (t - HT.fly) / (HT.land - HT.fly);
+      [x, z] = bez(P0, P1, P2, P3, s);
+      alt = FLY_ALT0 + FLY_ARC * Math.sin(Math.PI * s) ** 0.9;
+      pitch = Math.cos(Math.PI * s) * 0.12; ground = false;
+    } else if (t < HT.landed) {
+      const s = (t - HT.land) / (HT.landed - HT.land);
+      const e = 1 - (1 - s) * (1 - s);
+      x = lerp(LAND.xAppr, LAND.xStop, e); z = LAND.z;
+      alt = FLY_ALT0 * Math.max(0, 1 - s / 0.7); pitch = s < 0.7 ? -0.08 : 0; ground = alt <= 0;
+    } else { x = LAND.xStop; z = LAND.z; }
+    return { x, z, alt, pitch, ground };
+  }
+
+  function updateHome(dt, t) {
+    const p = planeHome(t);
+    const gy = groundAt(p.x, p.z);
+    const py = p.alt > 0 ? gy + 1.15 + p.alt : gy + 1.15;
+    // heading follows the direction of travel
+    if (!home.init) { home.init = true; home.prevX = p.x; home.prevZ = p.z; home.smoothH = 0; }
+    const mx = p.x - home.prevX, mz = p.z - home.prevZ;
+    if (Math.hypot(mx, mz) > 0.02) { const target = Math.atan2(-mz, mx); let d = target - home.smoothH; d = Math.atan2(Math.sin(d), Math.cos(d)); home.smoothH += d * Math.min(1, dt * 5); }
+    const turn = Math.atan2(Math.sin(home.smoothH - (home.lastH ?? home.smoothH)), Math.cos(home.smoothH - (home.lastH ?? home.smoothH)));
+    home.lastH = home.smoothH;
+    home.prevX = p.x; home.prevZ = p.z;
+    plane.group.position.set(p.x, py, p.z);
+    plane.group.rotation.order = 'YZX';
+    plane.group.rotation.set(p.alt > 0 ? -Math.max(-0.5, Math.min(0.5, turn * 6)) : 0, home.smoothH, p.pitch);
+    plane.prop.rotation.x += dt * (t > HT.board && t < HT.land + 5 ? 45 : 14);
+    plane.lights.red.visible = plane.lights.green.visible = Math.floor(t * 1.6) % 2 === 0;
+    plane.lights.strobe.visible = Math.floor(t * 3) % 6 === 0;
+    light.position.set(p.x, py + 3, p.z);
+
+    // ---- the four friends
+    const at = (av, x, z, ry, anim, scale) => {
+      av.root.position.set(x, groundAt(x, z), z); av.root.rotation.y = ry; av.root.scale.setScalar(scale);
+      av.root.visible = scale > 0.02; animateAvatar(av, anim, dt);
+    };
+    cast.hemant.root.visible = false; cast.vishal.root.visible = false;
+    const names = ['karan', 'hariom', 'ishu', 'jay'];
+    const key = { karan: 'karan', hariom: 'hariom', ishu: 'ishu', jay: 'jaylakshmi' };
+    const meet = { karan: [-1.5, 3.2], hariom: [1.5, 3.2], ishu: [-0.9, 1.4], jay: [0.9, 1.4] };
+    if (t < HT.board) {
+      const walk = clamp01((t - 3.0) / 2.6), run = ease(clamp01((t - 0.4) / 2.2));
+      const board = ease(clamp01((t - 5.6) / 0.6));
+      names.forEach((n, i) => {
+        const av = cast[n], girl = n === 'ishu' || n === 'jay';
+        const slot = [-1.2, 1.2, -0.4, 0.4][i];
+        const mx0 = GATE.x + meet[n][0], mz0 = GATE.z + meet[n][1];
+        let x, z, ry, anim;
+        if (girl && t < 3.0) { const sx = GATE.x + (n === 'ishu' ? -1.2 : 1.2), sz = GATE.z - 4; x = lerp(sx, mx0, run); z = lerp(sz, mz0, run); ry = 0; anim = run < 1 ? 'run' : 'idle'; }
+        else if (t < 3.0) { x = mx0; z = mz0; ry = Math.PI; anim = 'idle'; }
+        else { const tx = DOOR_I.x + slot * 0.6, tz = DOOR_I.z - 0.6 - Math.abs(slot); x = lerp(mx0, tx, ease(walk)); z = lerp(mz0, tz, ease(walk)); ry = Math.atan2(tx - mx0, tz - mz0); anim = walk < 1 ? 'walk' : 'idle'; }
+        at(av, x, z, ry, anim, 1 - board);
+      });
+      if (t > 2.4 && !S._emoted) { S._emoted = true; showEmote(cast.ishu, '❤️'); showEmote(cast.karan, '🥰'); }
+    } else if (t < HT.out) {
+      for (const n of names) cast[n].root.visible = false;
+    } else {
+      const out = ease(clamp01((t - HT.out) / 0.7)), walk = ease(clamp01((t - 34.8) / 4.2));
+      names.forEach((n, i) => {
+        const a = homeArrival(key[n]);
+        const sx = DOOR_H.x + (i - 1.5) * 0.35, sz = DOOR_H.z;
+        const x = lerp(sx, a.x, walk), z = lerp(sz, a.z, walk);
+        const ry = walk < 1 ? Math.atan2(a.x - sx, a.z - sz) : 0;
+        at(cast[n], x, z, ry, walk > 0 && walk < 1 ? 'walk' : 'idle', out);
+      });
+      if (t > 39 && !S._emoted2) { S._emoted2 = true; for (const n of names) showEmote(cast[n], '❤️'); }
+    }
+
+    // ---- camera
+    const cp = S.camera.pos, cl = S.camera.look;
+    const gh = (x, z) => groundAt(x, z);
+    const above = (x, z, h) => Math.max(h, gh(x, z) + 1.2);
+    if (t < HT.board) {
+      const k = t / HT.board;
+      const x = GATE.x + lerp(14, 11, k), z = GATE.z + lerp(-3, 5, k);
+      cp.set(x, above(x, z, gh(x, z) + 2.4), z);
+      cl.set(lerp(GATE.x + 1, DOOR_I.x - 1, ease(k)), gh(GATE.x, GATE.z) + 1.4, lerp(GATE.z + 3, DOOR_I.z, ease(k)));
+    } else if (t < HT.fly) {
+      const x = RUNW.x0 + 22, z = RUNW.z - 14;
+      cp.set(x, above(x, z, gh(x, z) + 3), z);
+      cl.set(p.x, py + 0.6, p.z);
+    } else if (t < HT.land + 2) {
+      _fwd.set(Math.cos(home.smoothH), 0, -Math.sin(home.smoothH));
+      const s = Math.min(1, (t - HT.fly) / (HT.land - HT.fly));
+      const side = Math.sin(s * 4.5);                                  // slowly swings round the plane
+      const back = lerp(15, 20, Math.abs(side)), sidew = side * 12;
+      cp.set(p.x - _fwd.x * back - _fwd.z * sidew, py + 4.5 + 2 * Math.cos(s * 3), p.z - _fwd.z * back + _fwd.x * sidew);
+      cl.set(p.x, py + 0.4, p.z);
+    } else if (t < HT.landed) {
+      const x = HOME.x + 14, z = HOME.z + 29;
+      cp.set(x, above(x, z, gh(x, z) + 2.2), z);
+      cl.set(p.x, py + 0.4, p.z);
+    } else {
+      const k = clamp01((t - HT.landed) / (HT.end - HT.landed));
+      const x = HOME.x + lerp(15, 9, k), z = HOME.z + lerp(27, 24, k);
+      cp.set(x, above(x, z, gh(x, z) + 1.9), z);
+      cl.set(lerp(DOOR_H.x, HOME.x, ease(k)), gh(HOME.x, HOME.z) + 1.3, lerp(DOOR_H.z, HOME.z + 8.5, ease(k)));
+    }
+    let cap = '';
+    for (const [t0, t1, text] of HOME_CAPS) if (t >= t0 && t < t1) cap = text;
+    S.caption = cap;
+  }
+
   function update(dt) {
     if (!S.active) return;
     const t = Math.max(0, (S._getNow() - S._startAt) / 1000);
     S.t = t;
+    if (S.kind === 'home') {
+      if (t >= HOMEFLY_MS / 1000) { stop(true); return; }
+      updateHome(dt, t);
+      return;
+    }
     if (t >= KIDNAP_MS / 1000) { stop(true); return; }
 
     // ---- plane
@@ -221,7 +369,9 @@ export function createStory(scene) {
 
   // startAt: the moment (in the same clock as getNow, milliseconds) the cutscene began
   function start(startAt, getNow, opts = {}) {
-    S.active = true; S.done = false; S._emoted = false;
+    S.active = true; S.done = false; S._emoted = false; S._emoted2 = false;
+    S.kind = opts.kind || 'kidnap';
+    home.init = false; home.lastH = undefined;
     S._startAt = startAt; S._getNow = getNow;
     S.shake = opts.shake || 0;
     S.onEnd = opts.onEnd || null;
@@ -239,9 +389,9 @@ export function createStory(scene) {
   }
 
   // For tests and screenshots: freeze the scene at a chosen second.
-  function showAt(sec, shake = 0) {
+  function showAt(sec, shake = 0, kind = 'kidnap') {
     const fake = performance.now();
-    start(fake - sec * 1000, () => fake, { shake });
+    start(fake - sec * 1000, () => fake, { shake, kind });
   }
 
   Object.assign(S, { update, start, stop, showAt, cast, plane });

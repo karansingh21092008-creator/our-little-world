@@ -1,7 +1,7 @@
 // Karan & Ishu: Our Little World - the game client (controls, physics, camera, UI, multiplayer, story).
 import * as THREE from 'three';
 import {
-  NAMES, WHOS, GIRLS, isGirl, EMOTES, COLLECT_RADIUS, WATER_Y, HOME, MISSIONS, ITEMS, KIDNAP_MS, KIDNAP_SPOT,
+  NAMES, WHOS, GIRLS, isGirl, EMOTES, COLLECT_RADIUS, WATER_Y, HOME, MISSIONS, ITEMS, KIDNAP_MS, HOMEFLY_MS, KIDNAP_SPOT,
   groundAt, waterDepthAt, clampToWorld, progressOf, spawnFor, hourAt, isNight, formatHour,
   itemNeedsNight, canCollect, itemActive, stageItems, stageIndex, girlsCaptive, STAGE_GOALS, WILD_PTS, raftAt, inWild, wildWaterDepth,
   GUARD_SPAWNS, FOE_NAMES, CELL, PLAYER_HP,
@@ -292,7 +292,7 @@ function ensurePeer(who) {
   return peers[who];
 }
 function refreshVisibility() {
-  const hide = (w) => story.active && isGirl(w);
+  const hide = (w) => story.active && (story.kind === 'home' || isGirl(w));
   if (me.avatar) me.avatar.root.visible = !hide(me.who);
   for (const w of WHOS) {
     const p = peers[w];
@@ -540,7 +540,7 @@ function stepFoes(dt) {
     }
   }
 }
-function hasCombat() { return !!me.who && !isGirl(me.who) && stageIndex(stageOf()) >= stageIndex('island') && stageOf() !== 'freed'; }
+function hasCombat() { return !!me.who && !isGirl(me.who) && stageIndex(stageOf()) >= stageIndex('island') && stageOf() !== 'freed' && stageOf() !== 'fly'; }
 function updateCombatHud() {
   const on = hasCombat(), mine = pst[me.who] || { hp: PLAYER_HP, ammo: 0, down: false };
   $('combat').classList.toggle('hidden', !on);
@@ -633,13 +633,14 @@ $('phone').addEventListener('click', (e) => {
   if (idx !== undefined) { closePhone(); beginCutscene(nowSync(), true); }
 });
 
-function beginCutscene(startAtServerMs, replay) {
+function beginCutscene(startAtServerMs, replay, kind = 'kidnap') {
   if (story.active) story.stop(false);
-  const full = isGirl(me.who) && !replay;
-  cutscene = { mode: full ? 'full' : 'pip', replay };
+  const full = kind === 'home' || (isGirl(me.who) && !replay);
+  cutscene = { mode: full ? 'full' : 'pip', replay, kind };
   $('pipFrom').textContent = me.who === 'karan' ? 'Ishu' : me.who === 'hariom' ? 'Jay Lakshmi' : 'Ishu';
   story.start(startAtServerMs, nowSync, {
     shake: full ? 0 : 1,
+    kind,
     onEnd: () => endCutscene(true),
   });
   $('cine').classList.toggle('hidden', !full);
@@ -648,18 +649,19 @@ function beginCutscene(startAtServerMs, replay) {
   me.sitting = false;
   input.jx = input.jy = 0;
   refreshVisibility();
-  if (!full && !replay) { try { if (navigator.vibrate) navigator.vibrate([120, 80, 120]); } catch { /* ignore */ } }
+  if (!full && !replay && kind !== 'home') { try { if (navigator.vibrate) navigator.vibrate([120, 80, 120]); } catch { /* ignore */ } }
 }
 function endCutscene(finished) {
   const wasFull = cutscene && cutscene.mode === 'full';
   const replay = cutscene && cutscene.replay;
+  const cutscene0 = cutscene;
   if (story.active) story.stop(false);
   cutscene = null;
   $('cine').classList.add('hidden');
   $('pip').classList.add('hidden');
   $('hud').style.visibility = 'visible';
   refreshVisibility();
-  if (finished && wasFull && !replay) {
+  if (finished && wasFull && !replay && !(cutscene0 && cutscene0.kind === 'home')) {
     // the girls fade to black while the plane takes them away; the server then teleports them
     $('fade').classList.remove('hidden');
     void $('fade').offsetWidth;
@@ -698,10 +700,9 @@ function chapter2Stage(next, join, prev) {
     return;
   }
   if (st === 'freed') {
-    showChapter('Chapter 3 complete!', girl
-      ? 'The boys beat the villains and opened the gate! You are FREE!\n\nRun to your friends and celebrate 🎉'
-      : 'You beat Hemant and Vishal and freed Ishu and Jay Lakshmi! 🎉\n\nMore adventures are coming soon.');
-    world.fireworks(CELL.x, CELL.z + 4);
+    endCutscene(false);
+    showChapter('Chapter 4 complete: Home sweet home!', 'Karan, Ishu, Hari Om and Jay Lakshmi are back home, safe and together! 🎉\n\nHemant and Vishal are beaten. Enjoy the world, pick flowers and chat with 🎤.\n\nMore adventures are coming soon.');
+    world.fireworks(HOME.x, HOME.z + 10);
     return;
   }
   if (st === 'island') {
@@ -752,6 +753,10 @@ function setStory(next, serverNow, opts) {
       toast(isGirl(me.who) ? '🔒 You are locked in the cell. Talk to your friends with 🎤' : '🚨 Ishu and Jay Lakshmi are captives. Check your phone 📱');
       phoneRefresh(false);
     }
+  } else if (next.stage === 'fly') {
+    const now = serverNow !== undefined ? serverNow : nowSync();
+    if (now - next.at < HOMEFLY_MS - 1500) beginCutscene(next.at, false, 'home');
+    else toast('✈️ The plane is landing at home…');
   } else if (stageIndex(next.stage) > stageIndex('captive')) {
     chapter2Stage(next, join, prev);
   } else if (next.stage === 'flowers') {
@@ -945,6 +950,7 @@ $('btnHint').addEventListener('click', () => {
     const t = nearest(left); world.showBeacon(t.x, t.z); toast('A moonflower is glowing over there 🌙');
     return;
   }
+  if (st === 'fly') { toast('✈️ The plane is flying everybody home…'); return; }
   if (st === 'freed') { toast('Everyone is safe! More adventures are coming 💕'); return; }
   if (girlsCaptive(st)) {
     if (isGirl(me.who)) { toast('🔒 Talk to Karan and Hari Om with 🎤. They are coming!'); return; }

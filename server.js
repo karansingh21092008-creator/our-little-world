@@ -22,6 +22,7 @@ const ROOM_TTL_MS = 30 * 24 * 3600 * 1000;
 const FRESH_MS = 6000; // a player position older than this does not count for "players nearby"
 const KID_MS = Number(process.env.KIDNAP_MS) || S.KIDNAP_MS;
 const SLEEP_MS = Number(process.env.SLEEP_MS) || 9000;
+const HOMEFLY_MS = Number(process.env.HOMEFLY_MS) || S.HOMEFLY_MS;
 const FERRY_MS = Number(process.env.FERRY_MS) || S.FERRY_MS;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const EMOTE_SET = new Set(S.EMOTES);
@@ -225,6 +226,11 @@ function scheduleStageTimer(room) {
   const st = room.world.story;
   if (st.stage === 'sleep' && st.sleeping) {
     room.stageTimer = setTimeout(() => { setClock(room, 6); setStage(room, 'lake'); }, Math.max(250, st.at + SLEEP_MS - Date.now()));
+  } else if (st.stage === 'fly') {
+    room.stageTimer = setTimeout(() => {
+      for (const w of S.WHOS) { const a = S.homeArrival(w); placePlayer(room, w, a.x, a.z, 0); }
+      setStage(room, 'freed');
+    }, Math.max(250, st.at + HOMEFLY_MS - Date.now()));
   } else if (st.stage === 'ferry') {
     room.stageTimer = setTimeout(() => {
       placePlayer(room, 'karan', S.ARRIVE.x, S.ARRIVE.z - 2, Math.PI / 2);
@@ -252,7 +258,7 @@ function checkStage(room) {
   if (!g || !twoNearBoys(room, g)) return;
   if (st === 'drive') setStage(room, 'climb');
   else if (st === 'climb') setStage(room, 'jungle');
-  else if (st === 'rescue') setStage(room, 'freed');
+  else if (st === 'rescue') setStage(room, 'fly');
   else if (st === 'sleep' && !w.story.sleeping) { setClock(room, 21); setStage(room, 'sleep', { sleeping: true }); }
 }
 
@@ -382,7 +388,7 @@ setInterval(() => {
   const now = Date.now();
   for (const room of rooms.values()) {
     const stage = room.world.story.stage;
-    if (stage !== 'island' && stage !== 'boss' && stage !== 'rescue') { if (room.foes && stage === 'freed') { room.foes = null; toRoom(room, { t: 'foes', f: [] }); } continue; }
+    if (stage !== 'island' && stage !== 'boss' && stage !== 'rescue') { if (room.foes && (stage === 'freed' || stage === 'fly')) { room.foes = null; toRoom(room, { t: 'foes', f: [] }); } continue; }
     if (!S.BOYS.concat(S.GIRLS).some((w) => isConnected(room.players[w]))) continue;
     ensureFoes(room);
     if (stage !== 'rescue') foeStep(room, FOE_TICK_MS / 1000);
