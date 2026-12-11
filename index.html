@@ -41,6 +41,7 @@
     <button class="round" id="btnChat" aria-label="Chat">💬</button>
     <button class="round" id="btnHint" aria-label="Hint">✨</button>
     <button class="round" id="btnSit" aria-label="Sit">🪑</button>
+    <button class="round hidden" id="btnAct" aria-label="Action"></button>
     <button class="round hidden" id="btnCar" aria-label="Car">🚗</button>
     <button class="round hidden" id="btnStab" aria-label="Knife">🔪</button>
     <button class="round hidden" id="btnShoot" aria-label="Blaster">🔫</button>
@@ -70,6 +71,15 @@
       <button id="btnStoryReset" class="secondary">↺ Restart story chapter 1</button>
       <button id="btnLeave" class="danger">Leave this room</button>
       <button id="btnCloseMenu" class="primary">Back to the world</button>
+    </div>
+  </div>
+
+  <div id="lapHud" class="hidden"></div>
+  <div id="mini" class="hidden">
+    <div class="miniCard">
+      <div class="miniTabs"><button class="miniTab on" data-tab="ttt">⭕ Tic-Tac-Toe</button><button class="miniTab" data-tab="dice">🎲 Dice Battle</button></div>
+      <div id="miniBody"></div>
+      <button id="miniClose" class="link">Close</button>
     </div>
   </div>
 

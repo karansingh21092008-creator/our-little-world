@@ -13,10 +13,10 @@ export const LEVELS = [
   {
     id: 2,
     folder: 'level2',
-    icon: '🔒',
-    title: 'Level 2',
-    text: 'Coming soon…',
-    ready: false,
+    icon: '🏘️',
+    title: 'Level 2: Our Town',
+    text: 'Ride bikes on the race track, visit the houses, play games and swim on the roof of the Big House. (More tasks coming soon.)',
+    ready: true,
   },
 ];
 export const levelById = (id) => LEVELS.find((l) => l.id === id) || LEVELS[0];

@@ -137,12 +137,8 @@ async function main() {
   check(got.who === 'ishu', 'Ishu finds the kitten and Karan sees it');
   for (const c of [hariom, jay]) c.send(pos(200, 200)); // everyone else far away
   karan.send(pos(S.HOME.x, S.HOME.z + 5));
-  await sleep(450);
-  check(!karan.msgs.some((m) => m.t === 'mission_done'), 'Mission does not finish with only one player home');
-  ishu.send(pos(S.HOME.x + 3, S.HOME.z + 6));
-  karan.send(pos(S.HOME.x, S.HOME.z + 5));
   const done = await karan.wait((m) => m.t === 'mission_done' && m.key === 'kitten');
-  check(done.reward === 25, 'Two players home with the kitten completes the mission');
+  check(done.reward === 25, 'One player at home with the kitten is enough to complete the mission');
   const w1 = (await jay.wait((m) => m.t === 'world' && m.world.done.kitten)).world;
   check(w1.hearts >= 25, 'Shared hearts reward is added for everyone');
 
@@ -302,23 +298,23 @@ async function main() {
   sK.send({ t: 'car', x: S.WILD_PTS.base.x, z: S.WILD_PTS.base.z, ry: 1.5 });
   const moved = await sH.wait((m) => m.t === 'car' && Math.abs(m.car.x - S.WILD_PTS.base.x) < 0.1, 2000);
   check(!!moved, 'The driver\'s car position reaches the passenger');
-  sK.send(pos(S.WILD_PTS.base.x, S.WILD_PTS.base.z)); sH.send(pos(S.WILD_PTS.base.x + 1, S.WILD_PTS.base.z));
+  sK.send(pos(S.WILD_PTS.base.x, S.WILD_PTS.base.z)); sH.send(pos(S.WILD_PTS.base.x + 1, S.WILD_PTS.base.z)); await sleep(120); sK.send({ t: 'complete' });
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'climb', 3000)), 'Both boys at the mountain base start the climb');
   sK.send({ t: 'car_leave' }); await sleep(60);
-  sK.send(pos(S.WILD_PTS.summit.x, S.WILD_PTS.summit.z)); sH.send(pos(S.WILD_PTS.summit.x + 1, S.WILD_PTS.summit.z));
+  sK.send(pos(S.WILD_PTS.summit.x, S.WILD_PTS.summit.z)); sH.send(pos(S.WILD_PTS.summit.x + 1, S.WILD_PTS.summit.z)); await sleep(120); sK.send({ t: 'complete' });
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'jungle', 3000)), 'Both boys on the summit enter the jungle');
   await stageItemsDo(sK, sH, 'jungle');
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'camp', 3000)), 'Four fruits lead to making camp');
   await stageItemsDo(sK, sH, 'camp');
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'sleep' && !m.story.sleeping, 3000)), 'Firewood leads to the campfire');
-  sK.send(pos(S.WILD_PTS.camp.x, S.WILD_PTS.camp.z)); sH.send(pos(S.WILD_PTS.camp.x + 2, S.WILD_PTS.camp.z));
+  sK.send(pos(S.WILD_PTS.camp.x, S.WILD_PTS.camp.z)); sH.send(pos(S.WILD_PTS.camp.x + 2, S.WILD_PTS.camp.z)); await sleep(120); sK.send({ t: 'complete' });
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'sleep' && m.story.sleeping, 3000)), 'Both boys at the fire go to sleep');
   const night = await sK.wait((m) => m.t === 'clock' && m.clock.startHour === 21, 2000);
   check(!!night, 'The night passes by the fire');
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'lake', 3000)), 'Morning comes and the lake is next');
   check(!!(await sK.wait((m) => m.t === 'clock' && m.clock.startHour === 6, 2000)), 'It is morning');
   await stageItemsDo(sK, sH, 'lake');
-  sK.send(pos(S.WILD_PTS.raft.x, S.WILD_PTS.raft.z)); sH.send(pos(S.WILD_PTS.raft.x + 1, S.WILD_PTS.raft.z));
+  sK.send(pos(S.WILD_PTS.raft.x, S.WILD_PTS.raft.z)); sH.send(pos(S.WILD_PTS.raft.x + 1, S.WILD_PTS.raft.z)); await sleep(120); sK.send({ t: 'complete' });
   const fer = await sK.wait((m) => m.t === 'story' && m.story.stage === 'ferry', 3000);
   check(fer.story.stage === 'ferry', 'Three logs and both boys on the raft start the crossing');
   const arr = await sK.wait((m) => m.t === 'teleport' && S.inDen(m.x, m.z), 3000);
@@ -397,7 +393,7 @@ async function main() {
     }
   }
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'rescue', 5000)), 'Beating both bosses opens the rescue');
-  sK.send(pos(S.STAGE_GOALS.rescue.pt.x, S.STAGE_GOALS.rescue.pt.z)); sH.send(pos(S.STAGE_GOALS.rescue.pt.x + 1, S.STAGE_GOALS.rescue.pt.z));
+  sK.send(pos(S.STAGE_GOALS.rescue.pt.x, S.STAGE_GOALS.rescue.pt.z)); await sleep(100); sK.send({ t: 'complete' });
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'fly', 4000)), 'Both boys at the gate free the girls and the flight home starts');
   check(!!(await sK.wait((m) => m.t === 'story' && m.story.stage === 'freed', 4000)), 'After the flight the story reaches freed');
   const arrJ = await sJ.wait((m) => m.t === 'teleport' && Math.hypot(m.x - S.homeArrival('jaylakshmi').x, m.z - S.homeArrival('jaylakshmi').z) < 0.5, 2000);
@@ -438,6 +434,26 @@ async function main() {
   const sd = await a.wait((m) => m.t === 'mission_done' && m.key === 'stars', 3000);
   check(sd.reward === 40, 'All 8 stars collected at night completes Star Collector');
   a.ws.close();
+
+  console.log('Level 2: the town');
+  const l2a = await client(NPORT), l2b = await client(NPORT);
+  l2a.send({ t: 'create', who: 'karan', level: 2 });
+  const j2 = await l2a.wait((m) => m.t === 'joined');
+  check(j2.level === 2 && j2.world.story.stage === 'freed', 'A level 2 room starts in the free town');
+  check(Math.hypot(j2.spawn.x - S.TOWN_SPAWN.x, j2.spawn.z - S.TOWN_SPAWN.z) < 12, 'Players start by the bike track');
+  l2b.send({ t: 'join', code: j2.code, who: 'ishu' });
+  await l2b.wait((m) => m.t === 'joined');
+  l2a.send({ t: 'mini', g: 'ttt', a: 'sit' }); l2b.send({ t: 'mini', g: 'ttt', a: 'sit' });
+  await l2a.wait((m) => m.t === 'mini' && m.mini.ttt.X === 'karan' && m.mini.ttt.O === 'ishu');
+  for (const [c, i] of [[l2a, 0], [l2b, 3], [l2a, 1], [l2b, 4], [l2a, 2]]) { c.send({ t: 'mini', g: 'ttt', a: 'move', i }); await sleep(40); }
+  check(!!(await l2b.wait((m) => m.t === 'mini' && m.mini.ttt.win === 'X', 1500)), 'Tic-Tac-Toe: three in a row wins');
+  l2a.send({ t: 'mini', g: 'dice', a: 'roll' });
+  const dm = await l2b.wait((m) => m.t === 'mini' && m.mini.dice.r.karan >= 1 && m.mini.dice.r.karan <= 6, 1500);
+  check(!!dm, 'Dice Battle: a roll is shared with everyone');
+  check(S.groundFor(S.MANSION.x - 13.5, S.MANSION.z + 6, S.MFLOOR(0) + 2.5) > S.MFLOOR(0) + 1.5, 'The stairs lead up from the ground floor');
+  check(S.groundFor(S.MANSION.x + 8, S.MANSION.z + 3, S.MFLOOR(3)) === S.MFLOOR(3), 'The rooftop has a floor');
+  check(S.poolDepth(S.POOL.x0 + 2, S.POOL.z0 + 2, S.MFLOOR(3)) > 1, 'The rooftop pool is deep enough to swim');
+  l2a.ws.close(); l2b.ws.close();
   await stopServer(server);
 
   console.log(`\nAll ${passed} checks passed.`);

@@ -11,7 +11,7 @@ export const NAMES = { karan: 'Karan', ishu: 'Ishu', hariom: 'Hari Om', jaylaksh
 export const GIRLS = ['ishu', 'jaylakshmi'];
 export const BOYS = ['karan', 'hariom'];
 export const isGirl = (w) => GIRLS.includes(w);
-export const ANIMS = ['idle', 'walk', 'run', 'swim', 'jump', 'sit'];
+export const ANIMS = ['idle', 'walk', 'run', 'swim', 'jump', 'sit', 'bike'];
 export const EMOTES = ['❤️', '😊', '👋', '😂', '😘', '⭐', '🌸', '🥰', '😨', '💪'];
 export const COLLECT_RADIUS = 2.8;
 
@@ -53,25 +53,40 @@ function baseH(x, z) {
   return h;
 }
 
+// ---------------------------------------------------------------- level 2: the town (houses, mansion, bike track)
+export const TRACK = { x: 40, z: 172, a: 40, b: 26, w: 7 };        // oval bike track
+export const HOUSE_A = { x: 118, z: 136, hw: 6, hd: 4.5, name: 'Karan & Ishu' };
+export const HOUSE_B = { x: 118, z: 196, hw: 6, hd: 4.5, name: 'Hari Om & Jay Lakshmi' };
+export const MANSION = { x: 172, z: 166, hw: 16, hd: 12, fh: 4.4, name: 'The Big House' };
+export const TOWN_FLATS = [
+  { x: TRACK.x, z: TRACK.z, r1: 48, r2: 60 },
+  { x: HOUSE_A.x, z: HOUSE_A.z, r1: 10, r2: 17 },
+  { x: HOUSE_B.x, z: HOUSE_B.z, r1: 10, r2: 17 },
+  { x: MANSION.x, z: MANSION.z, r1: 26, r2: 38 },
+];
+export const inTown = (x, z, pad = 0) => TOWN_FLATS.some((f) => Math.hypot(x - f.x, z - f.z) < f.r2 + pad);
+
 const FLATS = [
   { x: HOME.x, z: HOME.z, r1: 13, r2: 24 },
   { x: CAFE.x, z: CAFE.z, r1: 13, r2: 22 },
   { x: PICNIC.x, z: PICNIC.z, r1: 2.5, r2: 6 },
+  ...TOWN_FLATS,
 ].map((f) => ({ ...f, h: baseH(f.x, f.z) }));
 
 export function heightAt(x, z) {
-  let h = baseH(x, z);
+  let h = baseH(x, z), wmax = 0;
   for (const f of FLATS) {
     const d = Math.hypot(x - f.x, z - f.z);
     if (d < f.r2) {
       const w = 1 - smooth((d - f.r1) / (f.r2 - f.r1));
       h = h * (1 - w) + f.h * w;
+      if (w > wmax) wmax = w;
     }
   }
   const edge = Math.max(Math.abs(x), Math.abs(z));
   if (edge > 150) {
     const t = clamp01((edge - 150) / 90);
-    h += smooth(t) * 68 + t * 6 * Math.sin(x * 0.07) * Math.cos(z * 0.09);
+    h += (smooth(t) * 68 + t * 6 * Math.sin(x * 0.07) * Math.cos(z * 0.09)) * (1 - wmax);
   }
   return h;
 }
@@ -142,6 +157,61 @@ export const wildWaterDepth = (x, z) => WATER_Y - wildHeight(x, z);
 
 export const groundAt = (x, z) => (inWild(x, z) ? wildHeight(x, z) : inDen(x, z) ? denHeight(x, z) : heightAt(x, z));
 export const waterDepthAt = (x, z) => (inWild(x, z) ? wildWaterDepth(x, z) : inDen(x, z) ? WATER_Y - denHeight(x, z) : waterDepth(x, z));
+
+
+// ---------------------------------------------------------------- multi floor buildings
+// Walkable surfaces above the terrain: floors of the big house, stairs (ramps) and the pool bottom.
+// A player stands on the highest surface that is not much higher than their feet.
+export const MG = groundAt(MANSION.x, MANSION.z);                    // ground level of the big house
+export const MFLOOR = (k) => MG + k * MANSION.fh;                    // k = 0 ground, 1, 2 floors, 3 roof
+export const FLIGHTS = [
+  { x: MANSION.x - 15, w: 3, za: MANSION.z + 10, zb: MANSION.z + 2, ya: MFLOOR(0), yb: MFLOOR(1) },
+  { x: MANSION.x + 12, w: 3, za: MANSION.z - 10, zb: MANSION.z - 2, ya: MFLOOR(1), yb: MFLOOR(2) },
+  { x: MANSION.x - 15, w: 3, za: MANSION.z + 10, zb: MANSION.z + 2, ya: MFLOOR(2), yb: MFLOOR(3) },
+];
+const flightRect = (f) => ({ x0: f.x, x1: f.x + f.w, z0: Math.min(f.za, f.zb), z1: Math.max(f.za, f.zb) });
+export const POOL = { x0: MANSION.x + 3, x1: MANSION.x + 13, z0: MANSION.z - 9, z1: MANSION.z - 2, bottom: MFLOOR(3) - 1.4, waterY: MFLOOR(3) - 0.2 };
+const plateRect = { x0: MANSION.x - MANSION.hw, x1: MANSION.x + MANSION.hw, z0: MANSION.z - MANSION.hd, z1: MANSION.z + MANSION.hd };
+export const PLATES = [
+  { ...plateRect, y: MFLOOR(1), holes: [flightRect(FLIGHTS[0])] },
+  { ...plateRect, y: MFLOOR(2), holes: [flightRect(FLIGHTS[1])] },
+  { ...plateRect, y: MFLOOR(3), holes: [flightRect(FLIGHTS[2]), POOL] },
+];
+const inRect = (r, x, z) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
+const INSIDE_BOX = { x0: plateRect.x0 - 1, x1: plateRect.x1 + 1, z0: plateRect.z0 - 1, z1: plateRect.z1 + 1 };
+// Height of the ground (or floor) under (x, z) for somebody whose feet are at height y.
+export function groundFor(x, z, y = 1e9) {
+  let best = groundAt(x, z);
+  if (!inRect(INSIDE_BOX, x, z)) return best;
+  const lim = y + 0.9;
+  for (const p of PLATES) {
+    if (p.y > best && p.y <= lim && inRect(p, x, z) && !p.holes.some((h) => inRect(h, x, z))) best = p.y;
+  }
+  for (const f of FLIGHTS) {
+    const r = flightRect(f);
+    if (!inRect(r, x, z)) continue;
+    const v = f.ya + (f.yb - f.ya) * ((z - f.za) / (f.zb - f.za));
+    if (v > best && v <= lim) best = v;
+  }
+  if (inRect(POOL, x, z) && POOL.bottom > best && POOL.bottom <= lim) best = POOL.bottom;
+  return best;
+}
+// How deep the rooftop pool water is at this spot (0 outside the pool or when you are not at pool height).
+export const poolDepth = (x, z, y) => (inRect(POOL, x, z) && y > POOL.bottom - 0.6 ? POOL.waterY - POOL.bottom : 0);
+export const inMansion = (x, z) => inRect(INSIDE_BOX, x, z);
+// Bike stands: one by the track start, one by the door of the big house.
+export const BIKE_STANDS = [
+  { x: TRACK.x, z: TRACK.z + TRACK.b + 9 },
+  { x: MANSION.x - 8, z: MANSION.z + MANSION.hd + 7 },
+];
+export const BIKE_COLORS = { karan: 0x3b82c4, ishu: 0xff6fa8, hariom: 0xf08a2c, jaylakshmi: 0x9b6bd6 };
+export const GAME_SPOT = { x: MANSION.x, z: MANSION.z, y: () => MFLOOR(1) };   // arcade table on the 1st floor
+export const TOWN_SPAWN = { x: TRACK.x, z: TRACK.z + TRACK.b + 14 };
+// Which tile of the track an (x, z) is on: angle around the oval and how far off the centre line (0 = on it).
+export function trackPos(x, z) {
+  const nx = (x - TRACK.x) / TRACK.a, nz = (z - TRACK.z) / TRACK.b;
+  return { th: Math.atan2(nz, nx), off: Math.abs(Math.hypot(nx, nz) - 1) };
+}
 
 // Keeps a player inside the part of the world they are in.
 export function clampToWorld(x, z) {

@@ -2,9 +2,10 @@
 import * as THREE from 'three';
 import {
   WORLD_HALF, WATER_Y, LAKE, ISLAND, HOME, CAFE, PICNIC, GARDEN, CHERRY, LAVENDER, PINK_VALLEY,
-  ITEMS, KIDNAP_SPOT, heightAt, progressOf, isNight, DEN, CELL, DEN_MOUNTAIN, groundAt, denHeight, NIGHT_KINDS, stageIndex,
+  ITEMS, KIDNAP_SPOT, inTown, heightAt, progressOf, isNight, DEN, CELL, DEN_MOUNTAIN, groundAt, denHeight, NIGHT_KINDS, stageIndex,
 } from './shared.js';
 import { buildWild, makeChapterItem } from './level1/wild.js';
+import { buildTown } from './level2/town.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
@@ -284,7 +285,7 @@ export function buildWorld(scene) {
     if (h < 1.8 || h > 28) continue;
     if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 5) continue;
     if (Math.hypot(x - HOME.x, z - HOME.z) < 18 || Math.hypot(x - CAFE.x, z - CAFE.z) < 20 || Math.hypot(x - PICNIC.x, z - PICNIC.z) < 12) continue;
-    if (distToPaths(x, z) < 4.5 || inLavender(x, z, 6) || nearItem(x, z, 4)) continue;
+    if (distToPaths(x, z) < 4.5 || inLavender(x, z, 6) || nearItem(x, z, 4) || inTown(x, z, 3)) continue;
     const dGar = Math.hypot(x - GARDEN.x, z - GARDEN.z);
     const dPv = Math.hypot(x - PINK_VALLEY.x, z - PINK_VALLEY.z);
     const inCherry = Math.hypot(x - CHERRY.x, z - CHERRY.z) < CHERRY.r;
@@ -348,7 +349,7 @@ export function buildWorld(scene) {
       if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 3) return;
       if (Math.hypot(x - HOME.x, z - HOME.z) < 9.5 || Math.hypot(x - CAFE.x, z - CAFE.z) < 9 || Math.hypot(x - PICNIC.x, z - PICNIC.z) < 6) return;
       if (distToPaths(x, z) < 1.8 || inLavender(x, z, 3) || nearItem(x, z, 1.8)) return;
-      if (Math.hypot(x - GARDEN.x, z - GARDEN.z) < 5) return;
+      if (Math.hypot(x - GARDEN.x, z - GARDEN.z) < 5 || inTown(x, z, 1)) return;
       if (x > HOME.x - 2 && x < HOME.x + 140 && Math.abs(z - (HOME.z + 16)) < 4.5) return; // plane landing strip at home
       if (Math.hypot(x - KIDNAP_SPOT.x, z - KIDNAP_SPOT.z) < 22 && Math.abs(z - KIDNAP_SPOT.z - 14) < 6) return; // keep the little runway clear
       bushSpots.push({ x, z, h, s, kind, ry: br() * 6.28, v: br() });
@@ -856,7 +857,9 @@ export function buildWorld(scene) {
   };
   const wild = buildWild(scene);
   for (const c of wild.colliders) colliders.push(c);
-  const api = { colliders, night: 0, state, wild, setGate };
+  const town = buildTown(scene);
+  for (const c of town.colliders) colliders.push(c);
+  const api = { colliders, night: 0, state, wild, town, setGate };
 
   api.update = function update(dt, hour, focus, players, serverNow = Date.now()) {
     t += dt;

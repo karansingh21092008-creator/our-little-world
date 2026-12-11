@@ -15,7 +15,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
 const PUBLIC_DIR = __dirname;
 // Only the game files are public (never server.js, data or package files).
-const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js', 'voice.js', 'levels.js', 'level1/story.js', 'level1/wild.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']);
+const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js', 'voice.js', 'levels.js', 'level1/story.js', 'level1/wild.js', 'level2/town.js', 'level2/minigames.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']);
 const VENDOR_DIR = path.join(__dirname, 'node_modules', 'three', 'build');
 
 const ROOM_TTL_MS = 30 * 24 * 3600 * 1000;
@@ -99,6 +99,7 @@ function loadRooms() {
         },
         players,
         lastCheck: 0,
+        level: r.level || 1,
       };
       rooms.set(r.code, room);
       if (room.world.story.stage === 'kidnap') scheduleCaptive(room);
@@ -123,7 +124,7 @@ function saveRooms() {
         const p = r.players[w];
         players[w] = p ? { token: p.token, state: p.state, lastSeen: p.lastSeen } : null;
       }
-      out.push({ code: r.code, createdAt: r.createdAt, lastActive: r.lastActive, clock: r.clock, world: r.world, players });
+      out.push({ code: r.code, createdAt: r.createdAt, lastActive: r.lastActive, clock: r.clock, world: r.world, players, level: r.level || 1 });
     }
     const tmp = ROOMS_FILE + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify({ rooms: out }));
@@ -250,15 +251,23 @@ function checkStage(room) {
       else if (st === 'car') startDrive(room);
       else if (st === 'jungle') setStage(room, 'camp');
       else if (st === 'camp') setStage(room, 'sleep');
-      else if (st === 'lake' && twoNearBoys(room, S.STAGE_GOALS.lake)) setStage(room, 'ferry');
     }
     return;
   }
+}
+
+// The "Complete" button: one boy standing at the goal is enough (nobody has to wait for the other).
+function completeGoal(room, who) {
+  const w = room.world, st = w.story.stage;
   const g = S.STAGE_GOALS[st];
-  if (!g || !twoNearBoys(room, g)) return;
+  if (!g || S.isGirl(who)) return;
+  const p = room.players[who];
+  if (!isConnected(p) || !p.state || Math.hypot(p.state.x - g.pt.x, p.state.z - g.pt.z) > g.r + 3) return;
+  if (st === 'lake') { const pr = S.progressOf(w).stage('lake'); if (!pr.total || pr.have < pr.total) return; }
   if (st === 'drive') setStage(room, 'climb');
   else if (st === 'climb') setStage(room, 'jungle');
   else if (st === 'rescue') setStage(room, 'fly');
+  else if (st === 'lake') setStage(room, 'ferry');
   else if (st === 'sleep' && !w.story.sleeping) { setClock(room, 21); setStage(room, 'sleep', { sleeping: true }); }
 }
 
@@ -504,6 +513,10 @@ function attach(ws, room, who, token) {
     }
   }
 
+  if (room.level === 2 && !room.players[who].state) {
+    const i = S.WHOS.indexOf(who);
+    room.players[who].state = stateAt(S.TOWN_SPAWN.x - 4.5 + i * 3, S.TOWN_SPAWN.z, Math.PI);
+  }
   const mine = room.players[who].state;
   const peers = {};
   for (const w of S.WHOS) {
@@ -518,6 +531,7 @@ function attach(ws, room, who, token) {
     token,
     serverNow: Date.now(),
     clock: room.clock,
+    level: room.level || 1,
     world: publicWorld(room),
     spawn: mine ? { x: mine.x, y: mine.y, z: mine.z, ry: mine.ry } : null,
     peers,
@@ -539,10 +553,10 @@ function handleAuth(ws, m) {
       createdAt: Date.now(),
       lastActive: Date.now(),
       clock: { startMs: Date.now(), startHour: process.env.START_HOUR !== undefined ? Number(process.env.START_HOUR) : 9 },
-      world: { collected: {}, done: {}, hearts: 0, story: S.STORY_STAGES.includes(process.env.START_STAGE) ? { stage: process.env.START_STAGE, at: Date.now() } : S.newStory() },
+      world: { collected: {}, done: {}, hearts: 0, story: S.STORY_STAGES.includes(process.env.START_STAGE) ? { stage: process.env.START_STAGE, at: Date.now() } : m.level === 2 ? { stage: 'freed', at: Date.now() } : S.newStory() },
       players: emptyPlayers(),
       lastCheck: 0,
-      level: 1,
+      level: m.level === 2 ? 2 : 1,
     };
     rooms.set(code, room);
     attach(ws, room, m.who);
@@ -567,6 +581,35 @@ function handleAuth(ws, m) {
   authError(ws, 'Please create or join a room first.');
 }
 
+// ---------------------------------------------------------------- level 2: the little games in the big house
+function miniOf(room) {
+  if (!room.mini) room.mini = { ttt: { b: Array(9).fill(''), turn: 'X', X: null, O: null, win: '' }, dice: { r: {} } };
+  return room.mini;
+}
+const LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+function handleMini(room, who, m) {
+  const mini = miniOf(room), t = mini.ttt;
+  if (m.g === 'ttt') {
+    if (m.a === 'sit') {
+      if (t.X === who || t.O === who) { /* already seated */ } else if (!t.X) t.X = who; else if (!t.O) t.O = who;
+    } else if (m.a === 'leave') {
+      if (t.X === who) t.X = null; if (t.O === who) t.O = null;
+      t.b = Array(9).fill(''); t.turn = 'X'; t.win = '';
+    } else if (m.a === 'move') {
+      const i = Number(m.i), sym = t.X === who ? 'X' : t.O === who ? 'O' : '';
+      if (sym && t.X && t.O && !t.win && sym === t.turn && Number.isInteger(i) && i >= 0 && i < 9 && !t.b[i]) {
+        t.b[i] = sym; t.turn = sym === 'X' ? 'O' : 'X';
+        for (const l of LINES) if (t.b[l[0]] && t.b[l[0]] === t.b[l[1]] && t.b[l[1]] === t.b[l[2]]) t.win = t.b[l[0]];
+        if (!t.win && t.b.every(Boolean)) t.win = 'draw';
+      }
+    } else if (m.a === 'reset') { t.b = Array(9).fill(''); t.turn = 'X'; t.win = ''; }
+  } else if (m.g === 'dice') {
+    if (m.a === 'roll' && !mini.dice.r[who]) mini.dice.r[who] = 1 + Math.floor(Math.random() * 6);
+    else if (m.a === 'reset') mini.dice.r = {};
+  }
+  toRoom(room, { t: 'mini', mini });
+}
+
 // ---------------------------------------------------------------- missions
 // Counts connected players whose latest position is within `radius` of a point.
 function playersNear(room, pt, radius) {
@@ -579,7 +622,8 @@ function playersNear(room, pt, radius) {
   }
   return n;
 }
-const twoNear = (room, pt, radius) => playersNear(room, pt, radius) >= 2;
+// one friend is enough: no task waits for a second player any more
+const twoNear = (room, pt, radius) => playersNear(room, pt, radius) >= 1;
 
 function completeMission(room, key) {
   const def = S.MISSIONS[key];
@@ -676,6 +720,12 @@ function handleGame(ws, m) {
       break;
     case 'shoot':
       handleShoot(room, who, m);
+      break;
+    case 'complete':
+      completeGoal(room, who);
+      break;
+    case 'mini':
+      handleMini(room, who, m);
       break;
     case 'story_ch3':
       if (S.stageIndex(room.world.story.stage) >= S.stageIndex('island')) resetChapter3(room);
