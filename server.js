@@ -15,7 +15,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
 const PUBLIC_DIR = __dirname;
 // Only the game files are public (never server.js, data or package files).
-const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js', 'voice.js', 'story.js', 'wild.js']);
+const PUBLIC_FILES = new Set(['index.html', 'style.css', 'game.js', 'avatar.js', 'world.js', 'net.js', 'shared.js', 'voice.js', 'story.js', 'wild.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']);
 const VENDOR_DIR = path.join(__dirname, 'node_modules', 'three', 'build');
 
 const ROOM_TTL_MS = 30 * 24 * 3600 * 1000;
@@ -38,6 +38,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
 };
 
 function serveFile(res, baseDir, rel, cache) {

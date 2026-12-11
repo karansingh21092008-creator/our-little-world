@@ -753,6 +753,30 @@ function setStory(next, serverNow, opts) {
   renderMissions();
 }
 
+// ------------------------------------------------------------------ full screen (hides the browser's address bar)
+const isAppMode = () => matchMedia('(display-mode: fullscreen)').matches || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function inFullscreen() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+async function goFullscreen() {
+  if (isAppMode() || inFullscreen()) return;
+  const el = document.documentElement;
+  try {
+    if (el.requestFullscreen) await el.requestFullscreen({ navigationUI: 'hide' });
+    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+  } catch { return; }
+  try { if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape'); } catch { /* not allowed here */ }
+}
+function leaveFullscreen() {
+  try { if (document.exitFullscreen) document.exitFullscreen(); else if (document.webkitExitFullscreen) document.webkitExitFullscreen(); } catch { /* ignore */ }
+}
+$('btnFull').addEventListener('click', () => {
+  if (isAppMode()) { toast('Already full screen 👍'); return; }
+  if (inFullscreen()) leaveFullscreen(); else goFullscreen();
+  $('menu').classList.add('hidden'); uiOpen = anyUiOpen();
+});
+const updateFullBtn = () => { $('btnFull').textContent = inFullscreen() ? '⛶ Exit full screen' : '⛶ Full screen'; setTimeout(onResize, 200); };
+document.addEventListener('fullscreenchange', updateFullBtn);
+document.addEventListener('webkitfullscreenchange', updateFullBtn);
+
 // ------------------------------------------------------------------ lobby
 let pickedWho = store.get('kiw-who');
 function refreshWho() {
@@ -772,17 +796,20 @@ function updateResumeBox() {
 updateResumeBox();
 
 $('btnResume').addEventListener('click', () => {
+  goFullscreen();
   const s = savedSession(); if (!s) return;
   setLobbyMsg('Connecting…', true);
   net.start({ t: 'resume', code: s.code, token: s.token });
 });
 $('btnForget').addEventListener('click', () => { store.del('kiw-session'); updateResumeBox(); });
 $('btnCreate').addEventListener('click', () => {
+  goFullscreen();
   if (!pickedWho) { setLobbyMsg('Please choose who you are first.'); return; }
   setLobbyMsg('Creating your room…', true);
   net.start({ t: 'create', who: pickedWho });
 });
 function doJoin() {
+  goFullscreen();
   if (!pickedWho) { setLobbyMsg('Please choose who you are first.'); return; }
   const code = $('codeInput').value.trim();
   if (code.length < 4) { setLobbyMsg('Enter the room code your friend shared.'); return; }
